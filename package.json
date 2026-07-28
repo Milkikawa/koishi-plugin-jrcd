@@ -41,7 +41,8 @@
   "koishi": {
     "description": {
       "zh": "查看今日长度，然后跟群友比比谁的更长，争当今日牛子豪"
-    }
+    },
+    "category": "meme"
   },
   "devDependencies": {
     "@types/node": "^22.7.5",

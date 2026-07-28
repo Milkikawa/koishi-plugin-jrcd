@@ -33,15 +33,46 @@
 
 ## 配置
 
+以下配置项均可在 Koishi 控制台插件配置页面编辑，文案中 `${length}` 会被替换为实际长度。
+
+### 种子
+
+| 配置项 | 作用                     |
+| ------ | ------------------------ |
+| `seed` | 生成每日结果时使用的种子 |
+
+### 比较文案（`bbcd` 命令追加）
+
 | 配置项                    | 作用                              |
 | ------------------------- | --------------------------------- |
-| `seed`                    | 生成每日结果时使用的种子          |
 | `longerLargeGapMessage`   | 自己长 `21` cm 及以上时的比较文案 |
 | `longerMediumGapMessage`  | 自己长 `11`～`20` cm 时的比较文案 |
 | `longerSmallGapMessage`   | 自己长 `1`～`10` cm 时的比较文案  |
 | `shorterLargeGapMessage`  | 自己短 `21` cm 及以上时的比较文案 |
 | `shorterMediumGapMessage` | 自己短 `11`～`20` cm 时的比较文案 |
 | `shorterSmallGapMessage`  | 自己短 `1`～`10` cm 时的比较文案  |
+
+### 男性主体文案（`jrcd` 命令）
+
+| 配置项                | 作用                            |
+| --------------------- | ------------------------------- |
+| `maleLengthVeryLarge` | 男性长度 > `25` cm 时的主体文案 |
+| `maleLengthLarge`     | 男性长度 > `20` cm 时的主体文案 |
+| `maleLengthMedium`    | 男性长度 > `15` cm 时的主体文案 |
+| `maleLengthSmall`     | 男性长度 > `5` cm 时的主体文案  |
+| `maleLengthVerySmall` | 男性长度 > `1` cm 时的主体文案  |
+| `maleLengthZero`      | 男性长度 ≤ `1` cm 时的主体文案  |
+
+### 女性主体文案（`jrcd` 命令）
+
+| 配置项                  | 作用                            |
+| ----------------------- | ------------------------------- |
+| `femaleLengthVeryLarge` | 女性长度 > `25` cm 时的主体文案 |
+| `femaleLengthLarge`     | 女性长度 > `20` cm 时的主体文案 |
+| `femaleLengthMedium`    | 女性长度 > `15` cm 时的主体文案 |
+| `femaleLengthSmall`     | 女性长度 > `5` cm 时的主体文案  |
+| `femaleLengthVerySmall` | 女性长度 > `1` cm 时的主体文案  |
+| `femaleLengthZero`      | 女性长度 ≤ `1` cm 时的主体文案  |
 
 ## 致谢与授权
 
