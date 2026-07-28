@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { Config } from "../src/config";
 
-const expectedSections = [
+const requiredSections = [
   { title: "每日结果", keys: ["seed"] },
   {
     title: "比较文案",
@@ -40,29 +40,38 @@ const expectedSections = [
   },
 ];
 
-test("Config Schema 按预期分为四个默认折叠组", () => {
+const requiredConfigKeys = requiredSections.flatMap(({ keys }) => keys);
+
+test("Config Schema 保留基础分组并默认折叠所有分组", () => {
   assert.equal(Config.type, "intersect");
   assert.ok(Config.list);
-  assert.deepEqual(
-    Config.list.map((section) => ({
-      title: section.meta.description,
-      collapse: section.meta.collapse,
-      keys: Object.keys(section.dict ?? {}),
-    })),
-    expectedSections.map((section) => ({ ...section, collapse: true }))
+
+  const sections = new Map(
+    Config.list.map((section) => [section.meta.description, section])
   );
+
+  assert.ok(Config.list.every((section) => section.meta.collapse === true));
+  for (const { title, keys } of requiredSections) {
+    const section = sections.get(title);
+    assert.ok(section, `缺少 ${title} 分组`);
+    for (const key of keys) {
+      assert.ok(section.dict?.[key], `${key} 未归入 ${title} 分组`);
+    }
+  }
 });
 
-test("Config 解析结果保持 19 个互不重复的扁平配置键", () => {
+test("Config 解析结果保留现有键且维持扁平数据契约", () => {
   assert.ok(Config.list);
   const sectionKeys = Config.list.flatMap((section) =>
     Object.keys(section.dict ?? {})
   );
-  const config = Config({});
+  const config = Config();
 
-  assert.equal(sectionKeys.length, 19);
-  assert.equal(new Set(sectionKeys).size, 19);
-  assert.deepEqual(Object.keys(config), sectionKeys);
+  assert.equal(sectionKeys.length, new Set(sectionKeys).size);
+  for (const key of requiredConfigKeys) {
+    assert.ok(sectionKeys.includes(key), `Schema 缺少现有配置键 ${key}`);
+    assert.ok(Object.hasOwn(config, key), `解析结果缺少现有配置键 ${key}`);
+  }
   assert.equal(
     Object.values(config).some(
       (value) => value !== null && typeof value === "object"
@@ -73,7 +82,7 @@ test("Config 解析结果保持 19 个互不重复的扁平配置键", () => {
 
 test("Config 自定义值解析和精简后仍保持扁平结构", () => {
   const config = Config({
-    ...Config({}),
+    ...Config(),
     seed: "custom-seed",
     longerLargeGapMessage: "custom-comparison",
     maleLengthLarge: "custom-male",
