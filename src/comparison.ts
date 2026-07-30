@@ -43,8 +43,8 @@ export function selectComparisonMessage(
 ): string {
   if (result.relation === "equal") {
     return options.canUseBayonet
-      ? "使用“拼刺刀”命令即可决出胜负！"
-      : "今天平分秋色！";
+      ? config.persistentEqualMessage
+      : config.instantEqualMessage;
   }
 
   if (result.relation === "longer") {

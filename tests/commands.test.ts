@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Fragment } from "koishi";
+import { Config as ConfigSchema, type Config } from "../src/config";
 
-import type { Config } from "../src/config";
 import { registerInstantCommands } from "../src/commands";
 import { createDailyResult } from "../src/daily";
 import {
@@ -11,9 +12,12 @@ import {
   parseUserArgument,
 } from "../src/identity";
 import { apply } from "../src/index";
+import { assertTextOnly, getReplyText } from "./fragment";
 
 const config: Config = {
+  ...ConfigSchema(),
   seed: "test-seed",
+
   enableRanking: false,
   rankingDefaultLimit: 10,
   retentionDays: 3,
@@ -64,8 +68,8 @@ interface CapturedCommand {
 class FakeCommand {
   constructor(private readonly captured: CapturedCommand) {}
 
-  alias(name: string): this {
-    this.captured.aliases.push(name);
+  alias(...names: string[]): this {
+    this.captured.aliases.push(...names);
     return this;
   }
 
@@ -119,10 +123,14 @@ class FakeContext {
   }
 }
 
-function createRegisteredContext(): FakeContext {
+function createRegisteredContext(currentConfig: Config = config): FakeContext {
   const context = new FakeContext();
-  registerInstantCommands(context as never, config);
+  registerInstantCommands(context as never, currentConfig);
   return context;
+}
+
+function assertMentionFree(reply: unknown): void {
+  assertTextOnly(reply as Fragment);
 }
 
 test("parseUserArgument 支持普通和含额外冒号的用户标识", () => {
@@ -234,19 +242,22 @@ test("bbcd action 返回缺目标和跨平台提示", () => {
   assert.equal(action({ session }, "other:target"), "暂不支持跨平台比较。");
 });
 
-test("bbcd action 对同平台非数字目标返回 Fragment，并拒绝自比较", () => {
+test("bbcd action 对群聊和私聊都返回纯文本你/对方，并拒绝自比较", () => {
   const context = createRegisteredContext();
   const action = context.commands[1]?.action;
   assert.ok(action);
 
-  const result = action(
-    { session: { platform: "mock", userId: "current-user" } },
-    "mock:target-name"
-  );
+  for (const session of [
+    { platform: "mock", userId: "current-user" },
+    { platform: "mock", userId: "current-user", guildId: "group" },
+  ]) {
+    const result = action({ session }, "mock:target-name");
+    const text = getReplyText(result as Fragment);
+    assert.match(text, /你/);
+    assert.match(text, /对方/);
+    assertMentionFree(result);
+  }
 
-  assert.ok(Array.isArray(result));
-  assert.ok(result.length > 0);
-  assert.notEqual(typeof result, "string");
   assert.equal(
     action(
       { session: { platform: "mock", userId: "current-user" } },
@@ -256,7 +267,7 @@ test("bbcd action 对同平台非数字目标返回 Fragment，并拒绝自比�
   );
 });
 
-test("即时模式等长回复不提拼刺刀命令", () => {
+test("即时模式等长回复使用配置文案且无 mention", () => {
   let targetUserId = "target-0";
   const currentResult = createDailyResult(config.seed, "mock:current-user");
   for (let index = 0; index < 1000; index++) {
@@ -269,17 +280,97 @@ test("即时模式等长回复不提拼刺刀命令", () => {
       break;
     }
   }
-  const context = createRegisteredContext();
+  const customConfig = { ...config, instantEqualMessage: "即时等长自定义" };
+  const context = createRegisteredContext(customConfig);
   const action = context.commands[1]?.action;
   assert.ok(action);
-  const reply = JSON.stringify(
-    action(
-      { session: { platform: "mock", userId: "current-user" } },
-      `mock:${targetUserId}`
-    )
+  const reply = action(
+    { session: { platform: "mock", userId: "current-user" } },
+    `mock:${targetUserId}`
   );
-  assert.match(reply, /平分秋色/);
-  assert.doesNotMatch(reply, /拼刺刀/);
+  const text = getReplyText(reply as Fragment);
+  assert.match(text, /即时等长自定义/);
+  assert.match(text, /你和对方一样长/);
+  assertMentionFree(reply);
+});
+
+test("即时命令支持自定义多别名和空数组", () => {
+  const custom = createRegisteredContext({
+    ...config,
+    jrcdAliases: [" 今日一测 ", "今日看看"],
+    bbcdAliases: [],
+  });
+  assert.deepEqual(custom.commands[0].aliases, ["今日一测", "今日看看"]);
+  assert.deepEqual(custom.commands[1].aliases, []);
+});
+
+test("即时 jrcd 只返回每日正文且无 mention", () => {
+  const context = createRegisteredContext();
+  const action = context.commands[0]?.action;
+  assert.ok(action);
+  const reply = action({
+    session: { platform: "mock", userId: "current-user" },
+  });
+  assert.doesNotMatch(getReplyText(reply as Fragment), /current-user/);
+  assertMentionFree(reply);
+});
+
+test("即时 jrcd 与 bbcd 将恶意配置元素标记按纯文本输出", () => {
+  const malicious =
+    '恶意<at id="victim"/><img src="x"/><execute>boom</execute>';
+  const currentResult = createDailyResult(config.seed, "mock:current-user");
+  let equalTarget = "";
+  let differentTarget = "";
+  for (
+    let index = 0;
+    index < 10_000 && (!equalTarget || !differentTarget);
+    index++
+  ) {
+    const userId = `malicious-target-${index}`;
+    const length = createDailyResult(config.seed, `mock:${userId}`).length;
+    if (length === currentResult.length) equalTarget ||= userId;
+    else differentTarget ||= userId;
+  }
+  assert.ok(equalTarget && differentTarget);
+
+  const maliciousConfig = {
+    ...config,
+    instantEqualMessage: malicious,
+    longerLargeGapMessage: malicious,
+    longerMediumGapMessage: malicious,
+    longerSmallGapMessage: malicious,
+    shorterLargeGapMessage: malicious,
+    shorterMediumGapMessage: malicious,
+    shorterSmallGapMessage: malicious,
+    maleLengthVeryLarge: malicious,
+    maleLengthLarge: malicious,
+    maleLengthMedium: malicious,
+    maleLengthSmall: malicious,
+    maleLengthVerySmall: malicious,
+    maleLengthZero: malicious,
+    femaleLengthVeryLarge: malicious,
+    femaleLengthLarge: malicious,
+    femaleLengthMedium: malicious,
+    femaleLengthSmall: malicious,
+    femaleLengthVerySmall: malicious,
+    femaleLengthZero: malicious,
+  };
+  const context = createRegisteredContext(maliciousConfig);
+  const jrcd = context.commands[0].action!;
+  const bbcd = context.commands[1].action!;
+  const session = { platform: "mock", userId: "current-user" };
+
+  const replies = [
+    jrcd({ session }),
+    bbcd({ session }, `mock:${equalTarget}`),
+    bbcd({ session }, `mock:${differentTarget}`),
+  ];
+  for (const reply of replies) {
+    assertTextOnly(reply as Fragment);
+    assert.match(getReplyText(reply as Fragment), /<at id="victim"\/>/);
+    assert.match(getReplyText(reply as Fragment), /<img src="x"\/>/);
+    assert.match(getReplyText(reply as Fragment), /<execute>boom<\/execute>/);
+  }
 });
 
 test("apply 默认只注册即时命令且不 inject database", () => {

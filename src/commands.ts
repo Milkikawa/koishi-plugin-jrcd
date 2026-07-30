@@ -1,4 +1,5 @@
-import { Context, Fragment, h } from "koishi";
+import { Context, type Fragment } from "koishi";
+import { registerCommandAliases } from "./command-aliases";
 import type { Config } from "./config";
 import {
   compareDailyResults,
@@ -6,18 +7,13 @@ import {
   type ComparisonResult,
 } from "./comparison";
 import { createDailyResult, formatDailyResult } from "./daily";
-import {
-  createUserIdentity,
-  parseUserArgument,
-  type UserIdentity,
-} from "./identity";
+import { createUserIdentity, parseUserArgument } from "./identity";
+import { textFragment } from "./messages";
 
 export { parseUserArgument } from "./identity";
 export type { UserIdentity } from "./identity";
 
 export function formatComparisonReply(
-  current: UserIdentity,
-  target: UserIdentity,
   comparison: ComparisonResult,
   config: Config,
   options: { canUseBayonet?: boolean } = {}
@@ -25,27 +21,18 @@ export function formatComparisonReply(
   const message = selectComparisonMessage(comparison, config, options);
 
   if (comparison.relation === "equal") {
-    return [
-      h.at(current.userId),
-      "你的长度和",
-      h.at(target.userId),
-      `一样长。${message}`,
-    ];
+    return textFragment(`你和对方一样长。${message}`);
   }
 
   const relationText = comparison.relation === "longer" ? "长" : "短";
-  return [
-    h.at(current.userId),
-    "你的牛~牛长度比",
-    h.at(target.userId),
-    `${relationText}${comparison.difference}cm。${message}`,
-  ];
+  return textFragment(
+    `你的牛~牛长度比对方${relationText}${comparison.difference}cm。${message}`
+  );
 }
 
 export function registerInstantCommands(ctx: Context, config: Config): void {
-  ctx
+  const jrcdCommand = ctx
     .command("jrcd", "查看今天的牛牛长度")
-    .alias("今日长度")
     .action(({ session }) => {
       if (!session) return "无法获取当前会话信息。";
       if (!session.platform) return "无法获取当前平台信息。";
@@ -53,12 +40,11 @@ export function registerInstantCommands(ctx: Context, config: Config): void {
 
       const current = createUserIdentity(session.platform, session.userId);
       const result = createDailyResult(config.seed, current.userKey);
-      return [h.at(current.userId), formatDailyResult(result, config)];
+      return textFragment(formatDailyResult(result, config));
     });
 
-  ctx
+  const bbcdCommand = ctx
     .command("bbcd <target:user>", "比较今天的牛牛长度")
-    .alias("比比长度")
     .action(({ session }, target) => {
       if (!session) return "无法获取当前会话信息。";
       if (!session.platform) return "无法获取当前平台信息。";
@@ -85,8 +71,10 @@ export function registerInstantCommands(ctx: Context, config: Config): void {
         now
       );
       const comparison = compareDailyResults(currentResult, targetResult);
-      return formatComparisonReply(current, parsedTarget, comparison, config);
+      return formatComparisonReply(comparison, config);
     });
+
+  registerCommandAliases({ jrcd: jrcdCommand, bbcd: bbcdCommand }, config);
 }
 
 export const registerCommands = registerInstantCommands;
