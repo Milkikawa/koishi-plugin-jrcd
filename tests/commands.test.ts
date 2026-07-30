@@ -2,10 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { Config } from "../src/config";
-import { parseUserArgument, registerCommands } from "../src/commands";
+import { registerInstantCommands } from "../src/commands";
+import {
+  createUserIdentity,
+  getGroupScopeId,
+  normalizeUserPair,
+  parseUserArgument,
+} from "../src/identity";
+import { apply } from "../src/index";
 
 const config: Config = {
   seed: "test-seed",
+  enableRanking: false,
+  rankingDefaultLimit: 10,
+  retentionDays: 3,
   longerLargeGapMessage: "longer-large",
   longerMediumGapMessage: "longer-medium",
   longerSmallGapMessage: "longer-small",
@@ -66,12 +76,39 @@ class FakeCommand {
 
 class FakeContext {
   readonly commands: CapturedCommand[] = [];
+  readonly injectedServices: string[][] = [];
+  readonly extendedModels: string[] = [];
+  readonly intervals: number[] = [];
+  readonly model = {
+    extend: (name: string) => {
+      this.extendedModels.push(name);
+    },
+  };
+  readonly database = {
+    get: async () => [],
+    create: async (_table: string, data: unknown) => data,
+    set: async () => ({}),
+    remove: async () => ({}),
+  };
   middlewareCalls = 0;
 
   command(declaration: string, description: string): FakeCommand {
     const captured = { declaration, description, aliases: [] };
     this.commands.push(captured);
     return new FakeCommand(captured);
+  }
+
+  inject(services: string[], callback: (ctx: FakeContext) => void): void {
+    this.injectedServices.push(services);
+    callback(this);
+  }
+
+  logger(): { warn: () => void } {
+    return { warn: () => undefined };
+  }
+
+  setInterval(_callback: () => void, delay: number): void {
+    this.intervals.push(delay);
   }
 
   middleware(): void {
@@ -81,7 +118,7 @@ class FakeContext {
 
 function createRegisteredContext(): FakeContext {
   const context = new FakeContext();
-  registerCommands(context as never, config);
+  registerInstantCommands(context as never, config);
   return context;
 }
 
@@ -104,7 +141,38 @@ test("parseUserArgument 拒绝空值、无冒号及冒号两侧为空", () => {
   }
 });
 
-test("registerCommands 只注册 jrcd、bbcd 及其别名，且不调用 middleware", () => {
+test("identity helper 创建身份、识别群作用域并稳定规范化用户对", () => {
+  assert.deepEqual(createUserIdentity("mock", "user"), {
+    platform: "mock",
+    userId: "user",
+    userKey: "mock:user",
+  });
+  assert.equal(
+    getGroupScopeId({
+      isDirect: true,
+      guildId: "guild",
+      channelId: "channel",
+    } as never),
+    undefined
+  );
+  assert.equal(
+    getGroupScopeId({
+      isDirect: false,
+      guildId: "guild",
+      channelId: "channel",
+    } as never),
+    "guild"
+  );
+  assert.equal(
+    getGroupScopeId({ isDirect: false, channelId: "channel" } as never),
+    "channel"
+  );
+  assert.deepEqual(normalizeUserPair("z", "a"), ["a", "z"]);
+  assert.deepEqual(normalizeUserPair("a", "z"), ["a", "z"]);
+  assert.deepEqual(normalizeUserPair("same", "same"), ["same", "same"]);
+});
+
+test("registerInstantCommands 只注册 jrcd、bbcd 及其别名，且不调用 middleware", () => {
   const context = createRegisteredContext();
 
   assert.deepEqual(
@@ -146,6 +214,43 @@ test("bbcd action 对同平台非数字目标返回 Fragment", () => {
   assert.ok(Array.isArray(result));
   assert.ok(result.length > 0);
   assert.notEqual(typeof result, "string");
+});
+
+test("apply 默认只注册即时命令且不 inject database", () => {
+  const context = new FakeContext();
+  apply(context as never, config);
+
+  assert.deepEqual(
+    context.commands.map(({ declaration }) => declaration),
+    ["jrcd", "bbcd <target:user>"]
+  );
+  assert.deepEqual(context.injectedServices, []);
+});
+
+test("apply 排行榜模式 inject database、注册三表和持久化命令", () => {
+  const context = new FakeContext();
+  apply(context as never, { ...config, enableRanking: true });
+
+  assert.deepEqual(context.injectedServices, [["database"]]);
+  assert.deepEqual(context.extendedModels, [
+    "jrcd_daily_result",
+    "jrcd_group_daily_participation",
+    "jrcd_group_daily_matchup",
+  ]);
+  assert.deepEqual(
+    context.commands.map(({ declaration, aliases }) => ({
+      declaration,
+      aliases,
+    })),
+    [
+      { declaration: "jrcd", aliases: ["今日长度"] },
+      { declaration: "bbcd <target:user>", aliases: ["比比长度"] },
+      { declaration: "jrcd.bayonet <target:user>", aliases: ["拼刺刀"] },
+      { declaration: "jrcd.rank.longest [count:number]", aliases: ["最长榜"] },
+      { declaration: "jrcd.rank.shortest [count:number]", aliases: ["最短榜"] },
+      { declaration: "jrcd.rank.fencer [count:number]", aliases: ["击剑王榜"] },
+    ]
+  );
 });
 
 test("导入和执行命令不会污染 String.prototype", () => {

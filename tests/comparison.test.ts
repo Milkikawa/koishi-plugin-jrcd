@@ -97,12 +97,12 @@ test("六个 Config 文案字段按长短和差距语义映射", () => {
   );
 });
 
-test("相等时使用固定文案而不读取六个差距字段", () => {
+test("相等时明确提示使用拼刺刀命令且不读取六个差距字段", () => {
   assert.equal(
     selectComparisonMessage(
       { relation: "equal", difference: 0, tier: "equal" },
       config
     ),
-    "试试刺刀看看谁能赢吧！"
+    "使用“拼刺刀”命令即可决出胜负！"
   );
 });

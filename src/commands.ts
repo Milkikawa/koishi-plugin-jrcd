@@ -6,33 +6,16 @@ import {
   type ComparisonResult,
 } from "./comparison";
 import { createDailyResult, formatDailyResult } from "./daily";
+import {
+  createUserIdentity,
+  parseUserArgument,
+  type UserIdentity,
+} from "./identity";
 
-export interface UserIdentity {
-  platform: string;
-  userId: string;
-  userKey: string;
-}
+export { parseUserArgument } from "./identity";
+export type { UserIdentity } from "./identity";
 
-function createUserIdentity(platform: string, userId: string): UserIdentity {
-  return {
-    platform,
-    userId,
-    userKey: `${platform}:${userId}`,
-  };
-}
-
-export function parseUserArgument(target: unknown): UserIdentity | undefined {
-  if (typeof target !== "string") return;
-
-  const separatorIndex = target.indexOf(":");
-  if (separatorIndex <= 0 || separatorIndex === target.length - 1) return;
-
-  const platform = target.slice(0, separatorIndex);
-  const userId = target.slice(separatorIndex + 1);
-  return createUserIdentity(platform, userId);
-}
-
-function formatComparisonReply(
+export function formatComparisonReply(
   current: UserIdentity,
   target: UserIdentity,
   comparison: ComparisonResult,
@@ -58,7 +41,7 @@ function formatComparisonReply(
   ];
 }
 
-export function registerCommands(ctx: Context, config: Config): void {
+export function registerInstantCommands(ctx: Context, config: Config): void {
   ctx
     .command("jrcd", "查看今天的牛牛长度")
     .alias("今日长度")
@@ -103,3 +86,5 @@ export function registerCommands(ctx: Context, config: Config): void {
       return formatComparisonReply(current, parsedTarget, comparison, config);
     });
 }
+
+export const registerCommands = registerInstantCommands;
