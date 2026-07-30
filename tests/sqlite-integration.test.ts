@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Context } from "koishi";
-import SQLite from "../../../node_modules/@koishijs/plugin-database-sqlite/lib/index.mjs";
+import SQLite from "@koishijs/plugin-database-sqlite";
 
 import { Config, type Config as JrcdConfig } from "../src/config";
 import { createDailyResult, getShanghaiDayKey } from "../src/daily";
@@ -405,8 +405,9 @@ test("真实 JrcdRepository 覆盖权威值、去重、配对、查询与过期�
   });
 });
 
-test("真实 SQLite 下同一 repository 并发创建与拼刺刀保持唯一权威结果", async () => {
-  await withSqliteModels(async (_ctx, repository) => {
+test("真实 SQLite 下同一 Context 两个 repository 并发创建与拼刺刀保持唯一权威结果", async () => {
+  await withSqliteModels(async (ctx, repository) => {
+    const secondRepository = new JrcdRepository(ctx.database);
     const concurrentKey = {
       platform,
       dayKey,
@@ -467,7 +468,7 @@ test("真实 SQLite 下同一 repository 并发创建与拼刺刀保持唯一权
       "concurrent-a",
       firstResolvedAt
     );
-    const secondResolution = repository.resolveBayonetMatchup(
+    const secondResolution = secondRepository.resolveBayonetMatchup(
       concurrentMatchupKey,
       "concurrent-b",
       secondResolvedAt
@@ -496,6 +497,57 @@ test("真实 SQLite 下同一 repository 并发创建与拼刺刀保持唯一权
       ).length,
       1
     );
+  });
+});
+
+test("真实 SQLite 事务回调失败时回滚多表写入", async () => {
+  await withSqliteModels(async (_ctx, repository) => {
+    const rollbackMatchupKey = {
+      platform,
+      scopeId,
+      dayKey,
+      userAId: "rollback-user",
+      userBId: "rollback-peer",
+    };
+    await assert.rejects(
+      repository.withTransaction(async (transaction) => {
+        await transaction.getOrCreateDailyResult({
+          platform,
+          dayKey,
+          userId: "rollback-user",
+          length: 9,
+          style: "male",
+        });
+        await transaction.ensureParticipation({
+          platform,
+          scopeId,
+          dayKey,
+          userId: "rollback-user",
+        });
+        await transaction.ensureMatchup({
+          ...rollbackMatchupKey,
+          userALength: 9,
+          userBLength: 7,
+        });
+        throw new Error("force rollback");
+      }),
+      /force rollback/
+    );
+    assert.equal(
+      (
+        await repository.getDailyResultsByUserIds(platform, dayKey, [
+          "rollback-user",
+        ])
+      ).length,
+      0
+    );
+    assert.equal(
+      (
+        await repository.getGroupDailyParticipants(platform, scopeId, dayKey)
+      ).filter((entry) => entry.userId === "rollback-user").length,
+      0
+    );
+    assert.equal(await repository.getMatchup(rollbackMatchupKey), undefined);
   });
 });
 
@@ -606,19 +658,29 @@ test("真实 Koishi 插件生命周期注册并执行六命令，挂载真实清
     assert.equal(matchupsBeforeBayonet.length, 1);
 
     let matchup = matchupsBeforeBayonet[0];
-    if (matchup.winnerUserId) {
-      await ctx.database.set(
-        MATCHUP_TABLE,
-        {
-          platform,
-          scopeId,
-          dayKey: today,
-          userLowId: matchup.userLowId,
-          userHighId: matchup.userHighId,
-        },
-        { winnerUserId: null, resolutionType: null, resolvedAt: null }
-      );
-    }
+    assert.ok(matchup.winnerUserId);
+    await ctx.database.set(
+      MATCHUP_TABLE,
+      {
+        platform,
+        scopeId,
+        dayKey: today,
+        userLowId: matchup.userLowId,
+        userHighId: matchup.userHighId,
+      },
+      { winnerUserId: null, resolutionType: null, resolvedAt: null }
+    );
+    const invalidBayonetReply = await action("jrcd.bayonet")(
+      { session: session("alice") },
+      `${platform}:bob`
+    );
+    assert.match(JSON.stringify(invalidBayonetReply), /不是有效的等长待决记录/);
+
+    await ctx.database.set(
+      DAILY_RESULT_TABLE,
+      { platform, dayKey: today, userId: "bob" },
+      { length: aliceExpected }
+    );
     const bayonetReply = await action("jrcd.bayonet")(
       { session: session("alice") },
       `${platform}:bob`
@@ -654,8 +716,8 @@ test("真实 Koishi 插件生命周期注册并执行六命令，挂载真实清
     const longest = buildLengthRanking(participants, results, "longest");
     const shortest = buildLengthRanking(participants, results, "shortest");
     const fencers = buildFencerRanking(participants, matchups);
-    assert.equal(longest[0].length, Math.max(aliceExpected, bobExpected));
-    assert.equal(shortest[0].length, Math.min(aliceExpected, bobExpected));
+    assert.equal(longest[0].length, aliceExpected);
+    assert.equal(shortest[0].length, aliceExpected);
     assert.equal(fencers[0].userId, matchup.winnerUserId);
     assert.equal(fencers[0].wins, 1);
 

@@ -1,0 +1,222 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Argv, Context, Universal } from "koishi";
+import SQLite from "@koishijs/plugin-database-sqlite";
+
+import { Config, type Config as JrcdConfig } from "../src/config";
+import { createDailyResult, getShanghaiDayKey } from "../src/daily";
+import {
+  MATCHUP_TABLE,
+  PARTICIPATION_TABLE,
+  registerRankingModels,
+} from "../src/models";
+import { registerPersistentCommands } from "../src/ranking-commands";
+import { JrcdRepository } from "../src/repository";
+
+const fixedNow = new Date("2026-07-29T08:00:00.000Z");
+const dayKey = getShanghaiDayKey(fixedNow);
+
+type SessionLike = {
+  platform: string;
+  userId: string;
+  isDirect: boolean;
+  guildId?: string;
+  event: { channel: { type: Universal.Channel.Type } };
+};
+
+function groupSession(
+  userId: string,
+  guildId: string,
+  platform = "test"
+): SessionLike {
+  return {
+    platform,
+    userId,
+    isDirect: false,
+    guildId,
+    event: { channel: { type: Universal.Channel.Type.TEXT } },
+  };
+}
+
+function directSession(userId: string, platform = "test"): SessionLike {
+  return {
+    platform,
+    userId,
+    isDirect: true,
+    event: { channel: { type: Universal.Channel.Type.DIRECT } },
+  };
+}
+
+function findEqualSeed(): string {
+  for (let index = 0; index < 10_000; index++) {
+    const seed = `command-e2e-${index}`;
+    const a = createDailyResult(seed, "test:a", fixedNow);
+    const b = createDailyResult(seed, "test:b", fixedNow);
+    if (a.length === b.length) return seed;
+  }
+  throw new Error("未能为 test:a/test:b 找到确定性的等长 seed");
+}
+
+async function executeText(
+  ctx: Context,
+  session: SessionLike,
+  text: string
+): Promise<{ argv: Argv; reply: unknown }> {
+  const argv = Argv.parse(text);
+  // Commander 解析阶段只需要这两个 Session API；业务 action 仍收到原始普通对象。
+  argv.session = {
+    ...session,
+    stripped: { appel: true },
+    resolve: () => true,
+  } as never;
+  try {
+    const command = ctx.$commander.resolveCommand(argv);
+    assert.ok(command, `命令无法解析：${text}`);
+    assert.equal(argv.command, command);
+    const reply = await argv.command.execute({ ...argv, session } as never);
+    return { argv, reply };
+  } catch (error) {
+    console.error("executeText failed", { text, argv });
+    throw error;
+  }
+}
+
+async function countRows(
+  ctx: Context,
+  table: typeof PARTICIPATION_TABLE | typeof MATCHUP_TABLE
+) {
+  return (await ctx.database.get(table, {})).length;
+}
+
+test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务链", async () => {
+  const ctx = new Context();
+  ctx.plugin(SQLite, { path: ":memory:" });
+  registerRankingModels(ctx);
+
+  const config = Config({
+    enableRanking: true,
+    seed: findEqualSeed(),
+  }) as JrcdConfig;
+
+  try {
+    await ctx.start();
+    const repository = new JrcdRepository(ctx.database);
+    registerPersistentCommands(ctx, config, repository, {
+      now: () => fixedNow,
+    });
+
+    const guildOne = groupSession("a", "guild-1");
+    const compared = await executeText(ctx, guildOne, "bbcd @test:b");
+    assert.equal(compared.argv.command?.name, "bbcd");
+    assert.deepEqual(compared.argv.args, ["test:b"]);
+    assert.match(JSON.stringify(compared.reply), /拼刺刀/);
+
+    const pending = await repository.getMatchup({
+      platform: "test",
+      scopeId: "guild-1",
+      dayKey,
+      userAId: "a",
+      userBId: "b",
+    });
+    assert.ok(pending);
+    assert.equal(pending.winnerUserId, null);
+    assert.equal(pending.resolutionType, null);
+    assert.equal(pending.resolvedAt, null);
+
+    const firstBayonet = await executeText(ctx, guildOne, "拼刺刀 @test:b");
+    assert.equal(firstBayonet.argv.command?.name, "jrcd.bayonet");
+    assert.deepEqual(firstBayonet.argv.args, ["test:b"]);
+    const authoritative = await repository.getMatchup({
+      platform: "test",
+      scopeId: "guild-1",
+      dayKey,
+      userAId: "a",
+      userBId: "b",
+    });
+    assert.ok(authoritative?.winnerUserId);
+
+    const secondBayonet = await executeText(ctx, guildOne, "拼刺刀 @test:b");
+    assert.equal(secondBayonet.argv.command?.name, "jrcd.bayonet");
+    assert.deepEqual(secondBayonet.argv.args, ["test:b"]);
+    assert.deepEqual(secondBayonet.reply, firstBayonet.reply);
+    assert.match(
+      JSON.stringify(secondBayonet.reply),
+      new RegExp(authoritative.winnerUserId)
+    );
+    assert.doesNotMatch(JSON.stringify(secondBayonet.reply), /\\n/);
+
+    const ranking = await executeText(ctx, guildOne, "击剑王榜 10");
+    assert.equal(ranking.argv.command?.name, "jrcd.rank.fencer");
+    assert.deepEqual(ranking.argv.args, [10]);
+    assert.match(JSON.stringify(ranking.reply), /本群今日击剑王榜/);
+    assert.match(JSON.stringify(ranking.reply), /1 胜/);
+
+    await executeText(ctx, groupSession("guild-two-user", "guild-2"), "jrcd");
+    const guildOneParticipants = await repository.getGroupDailyParticipants(
+      "test",
+      "guild-1",
+      dayKey
+    );
+    const guildTwoParticipants = await repository.getGroupDailyParticipants(
+      "test",
+      "guild-2",
+      dayKey
+    );
+    assert.deepEqual(guildOneParticipants.map(({ userId }) => userId).sort(), [
+      "a",
+      "b",
+    ]);
+    assert.deepEqual(
+      guildTwoParticipants.map(({ userId }) => userId),
+      ["guild-two-user"]
+    );
+    assert.equal(
+      (await repository.getGroupDailyMatchups("test", "guild-2", dayKey))
+        .length,
+      0
+    );
+
+    await executeText(ctx, directSession("platform-user", "other"), "jrcd");
+    const testPlatformResults = await repository.getDailyResults(
+      "test",
+      dayKey
+    );
+    const otherPlatformResults = await repository.getDailyResults(
+      "other",
+      dayKey
+    );
+    assert.ok(testPlatformResults.length > 0);
+    assert.deepEqual(
+      otherPlatformResults.map(({ userId }) => userId),
+      ["platform-user"]
+    );
+    assert.equal(
+      testPlatformResults.some(({ userId }) => userId === "platform-user"),
+      false
+    );
+
+    const participationBefore = await countRows(ctx, PARTICIPATION_TABLE);
+    const matchupBefore = await countRows(ctx, MATCHUP_TABLE);
+    const dailyBefore = (await repository.getDailyResults("test", dayKey))
+      .length;
+    await executeText(ctx, directSession("direct-a"), "jrcd");
+    const directCompared = await executeText(
+      ctx,
+      directSession("direct-a"),
+      "bbcd @test:direct-b"
+    );
+    assert.equal(directCompared.argv.command?.name, "bbcd");
+    assert.deepEqual(directCompared.argv.args, ["test:direct-b"]);
+    assert.equal(
+      (await repository.getDailyResults("test", dayKey)).length,
+      dailyBefore + 2
+    );
+    assert.equal(
+      await countRows(ctx, PARTICIPATION_TABLE),
+      participationBefore
+    );
+    assert.equal(await countRows(ctx, MATCHUP_TABLE), matchupBefore);
+  } finally {
+    await ctx.stop();
+  }
+});
