@@ -1,4 +1,5 @@
-import { Context, Fragment, h } from "koishi";
+import { Context, Fragment } from "koishi";
+import { registerCommandAliases } from "./command-aliases";
 import { compareDailyResults } from "./comparison";
 import { formatComparisonReply } from "./commands";
 import type { Config } from "./config";
@@ -16,6 +17,7 @@ import {
   parseUserArgument,
   type UserIdentity,
 } from "./identity";
+import { textFragment } from "./messages";
 import type {
   JrcdDailyResult,
   JrcdGroupDailyMatchup,
@@ -99,10 +101,16 @@ function createCandidate(
 
 function formatWinnerReply(
   winnerUserId: string,
-  resolutionType: string | null
+  currentUserId: string,
+  resolutionType: string | null,
+  config: Config
 ): Fragment {
-  const reason = resolutionType === "bayonet" ? "拼刺刀胜者" : "今日比较胜者";
-  return [reason, "是", h.at(winnerUserId), "。"];
+  const template =
+    resolutionType === "bayonet"
+      ? config.bayonetWinnerMessage
+      : config.bayonetLengthWinnerMessage;
+  const winner = winnerUserId === currentUserId ? "你" : "对方";
+  return textFragment(template.replaceAll("${winner}", winner));
 }
 
 function parseRankingLimit(
@@ -118,35 +126,74 @@ function parseRankingLimit(
     : undefined;
 }
 
+type DisplayNameResolver = (userId: string) => string;
+
 function formatRanking<T extends RankedEntry>(
   title: string,
   entries: T[],
   limit: number,
   callerUserId: string,
+  displayNameOf: DisplayNameResolver,
   valueOf: (entry: T) => string,
   footer?: string
 ): Fragment {
   const { top, caller } = selectRankingEntries(entries, limit, callerUserId);
-  const lines: Fragment[] = [[title]];
+  const lines: string[] = [title];
   for (const entry of top) {
-    lines.push([
-      `${entry.rank}. `,
-      h.at(entry.userId),
-      ` ${valueOf(entry)}${entry.userId === callerUserId ? " ⭐" : ""}`,
-    ]);
+    lines.push(
+      `${entry.rank}. ${displayNameOf(entry.userId)} ${valueOf(entry)}${
+        entry.userId === callerUserId ? " ⭐" : ""
+      }`
+    );
   }
   if (caller) {
-    lines.push([
-      `${caller.rank}. `,
-      h.at(caller.userId),
-      ` ${valueOf(caller)} ⭐`,
-    ]);
+    lines.push(
+      `${caller.rank}. ${displayNameOf(caller.userId)} ${valueOf(caller)} ⭐`
+    );
   }
-  if (footer) lines.push([footer]);
-  return lines.flatMap((line, index) => {
-    const parts = line as unknown as unknown[];
-    return index === lines.length - 1 ? parts : [...parts, "\n"];
-  }) as Fragment;
+  if (footer) lines.push(footer);
+  return textFragment(lines.join("\n"));
+}
+
+async function resolveGuildMemberDisplayNames(session: {
+  guildId?: string;
+  bot?: {
+    getGuildMemberList?: (guildId: string) => Promise<unknown>;
+  };
+}): Promise<Map<string, string>> {
+  const displayNames = new Map<string, string>();
+  const getGuildMemberList = session.bot?.getGuildMemberList;
+  if (!session.guildId || typeof getGuildMemberList !== "function") {
+    return displayNames;
+  }
+
+  try {
+    const response = await getGuildMemberList.call(
+      session.bot,
+      session.guildId
+    );
+    const data = (response as { data?: unknown })?.data;
+    if (!Array.isArray(data)) return displayNames;
+
+    for (const value of data) {
+      if (!value || typeof value !== "object") continue;
+      const member = value as {
+        nick?: unknown;
+        user?: { id?: unknown; name?: unknown };
+      };
+      const userId =
+        typeof member.user?.id === "string" ? member.user.id : undefined;
+      if (!userId) continue;
+      const nick = typeof member.nick === "string" ? member.nick.trim() : "";
+      const name =
+        typeof member.user?.name === "string" ? member.user.name.trim() : "";
+      displayNames.set(userId, nick || name || userId);
+    }
+  } catch {
+    // Member names are display-only. Keep the ranking available with user IDs.
+  }
+
+  return displayNames;
 }
 
 export interface PersistentCommandDependencies {
@@ -161,9 +208,8 @@ export function registerPersistentCommands(
 ): void {
   const now = dependencies.now ?? (() => new Date());
 
-  ctx
+  const jrcdCommand = ctx
     .command("jrcd", "查看今天的牛牛长度")
-    .alias("今日长度")
     .action(async ({ session }) => {
       if (!session) return "无法获取当前会话信息。";
       if (!session.platform) return "无法获取当前平台信息。";
@@ -191,15 +237,11 @@ export function registerPersistentCommands(
         : await repository.getOrCreateDailyResult(
             createCandidate(config, current, currentTime)
           );
-      return [
-        h.at(current.userId),
-        formatDailyResult(toDailyResult(saved), config),
-      ];
+      return textFragment(formatDailyResult(toDailyResult(saved), config));
     });
 
-  ctx
+  const bbcdCommand = ctx
     .command("bbcd <target:user>", "比较今天的牛牛长度")
-    .alias("比比长度")
     .action(async ({ session }, target) => {
       if (!session) return "无法获取当前会话信息。";
       if (!session.platform) return "无法获取当前平台信息。";
@@ -267,14 +309,13 @@ export function registerPersistentCommands(
         toDailyResult(currentSaved),
         toDailyResult(targetSaved)
       );
-      return formatComparisonReply(current, parsedTarget, comparison, config, {
+      return formatComparisonReply(comparison, config, {
         canUseBayonet: Boolean(scopeId),
       });
     });
 
-  ctx
+  const bayonetCommand = ctx
     .command("jrcd.bayonet <target:user>", "为等长比较进行拼刺刀决胜")
-    .alias("拼刺刀")
     .action(async ({ session }, target) => {
       if (!session) return "无法获取当前会话信息。";
       if (!session.platform) return "无法获取当前平台信息。";
@@ -304,7 +345,9 @@ export function registerPersistentCommands(
       if (existing.winnerUserId) {
         return formatWinnerReply(
           existing.winnerUserId,
-          existing.resolutionType
+          session.userId,
+          existing.resolutionType,
+          config
         );
       }
       if (existing.resolutionType !== null || existing.resolvedAt !== null) {
@@ -354,19 +397,19 @@ export function registerPersistentCommands(
       }
       return formatWinnerReply(
         authoritative.winnerUserId,
-        authoritative.resolutionType
+        session.userId,
+        authoritative.resolutionType,
+        config
       );
     });
 
   const registerLengthRanking = (
     declaration: string,
-    alias: string,
     title: string,
     order: "longest" | "shortest"
   ) => {
-    ctx
+    return ctx
       .command(declaration, title)
-      .alias(alias)
       .action(async ({ session }, count) => {
         if (!session) return "无法获取当前会话信息。";
         if (!session.platform || !session.userId) return "无法获取用户信息。";
@@ -386,7 +429,9 @@ export function registerPersistentCommands(
           participants.map((participant) => participant.userId)
         );
         const entries = buildLengthRanking(participants, results, order);
-        if (!entries.length) return "本群今天还没有排行榜数据。";
+        if (!entries.length)
+          return textFragment(config.lengthRankingEmptyMessage);
+        const displayNames = await resolveGuildMemberDisplayNames(session);
         const hasCaller = entries.some(
           (entry) => entry.userId === session.userId
         );
@@ -395,28 +440,26 @@ export function registerPersistentCommands(
           entries,
           limit,
           session.userId,
+          (userId) => displayNames.get(userId) ?? userId,
           (entry) => `${entry.length}cm`,
-          hasCaller ? undefined : "你今天尚未参与。"
+          hasCaller ? undefined : config.lengthRankingNotParticipatedMessage
         );
       });
   };
 
-  registerLengthRanking(
+  const longestCommand = registerLengthRanking(
     "jrcd.rank.longest [count:number]",
-    "最长榜",
-    "本群今日最长榜",
+    config.longestRankingTitle,
     "longest"
   );
-  registerLengthRanking(
+  const shortestCommand = registerLengthRanking(
     "jrcd.rank.shortest [count:number]",
-    "最短榜",
-    "本群今日最短榜",
+    config.shortestRankingTitle,
     "shortest"
   );
 
-  ctx
+  const fencerCommand = ctx
     .command("jrcd.rank.fencer [count:number]", "本群今日击剑王榜")
-    .alias("击剑王榜")
     .action(async ({ session }, count) => {
       if (!session) return "无法获取当前会话信息。";
       if (!session.platform || !session.userId) return "无法获取用户信息。";
@@ -430,17 +473,32 @@ export function registerPersistentCommands(
         repository.getGroupDailyMatchups(session.platform, scopeId, dayKey),
       ]);
       const entries = buildFencerRanking(participants, matchups);
-      if (!entries.length) return "本群今天还没有击剑胜者。";
+      if (!entries.length)
+        return textFragment(config.fencerRankingEmptyMessage);
+      const displayNames = await resolveGuildMemberDisplayNames(session);
       const hasCaller = entries.some(
         (entry) => entry.userId === session.userId
       );
       return formatRanking<FencerRankingEntry>(
-        "本群今日击剑王榜",
+        config.fencerRankingTitle,
         entries,
         limit,
         session.userId,
+        (userId) => displayNames.get(userId) ?? userId,
         (entry) => `${entry.wins} 胜`,
-        hasCaller ? undefined : "你今天尚未击败其他用户。"
+        hasCaller ? undefined : config.fencerRankingZeroWinsMessage
       );
     });
+
+  registerCommandAliases(
+    {
+      jrcd: jrcdCommand,
+      bbcd: bbcdCommand,
+      bayonet: bayonetCommand,
+      longest: longestCommand,
+      shortest: shortestCommand,
+      fencer: fencerCommand,
+    },
+    config
+  );
 }

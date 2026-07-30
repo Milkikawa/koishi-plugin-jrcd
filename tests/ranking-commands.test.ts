@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Fragment } from "koishi";
+import { Config as ConfigSchema, type Config } from "../src/config";
 
-import type { Config } from "../src/config";
 import type { JrcdGroupDailyMatchup } from "../src/models";
 import {
   registerPersistentCommands,
   type PersistentCommandDependencies,
   type PersistentCommandRepository,
 } from "../src/ranking-commands";
+import { assertTextOnly, getReplyText } from "./fragment";
 
 const config = {
+  ...ConfigSchema(),
   seed: "ranking-seed",
+
   enableRanking: true,
   rankingDefaultLimit: 10,
   retentionDays: 3,
@@ -47,8 +51,8 @@ class FakeContext {
     const captured = { declaration, aliases: [] as string[] };
     this.commands.push(captured);
     return {
-      alias: (alias: string) => {
-        captured.aliases.push(alias);
+      alias: (...aliases: string[]) => {
+        captured.aliases.push(...aliases);
         return this.commandBuilder(captured);
       },
       action: (action: Action) => {
@@ -60,8 +64,8 @@ class FakeContext {
 
   private commandBuilder(captured: (typeof this.commands)[number]): any {
     return {
-      alias: (alias: string) => {
-        captured.aliases.push(alias);
+      alias: (...aliases: string[]) => {
+        captured.aliases.push(...aliases);
         return this.commandBuilder(captured);
       },
       action: (action: Action) => {
@@ -329,6 +333,34 @@ const groupSession = {
   isDirect: false,
   guildId: "group",
 };
+
+function createCountingBot(
+  response:
+    | unknown
+    | ((guildId: string, callCount: number) => unknown | Promise<unknown>)
+) {
+  const calls: string[] = [];
+  return {
+    calls,
+    async getGuildMemberList(guildId: string) {
+      calls.push(guildId);
+      return typeof response === "function"
+        ? response(guildId, calls.length)
+        : response;
+    },
+  };
+}
+
+function participant(userId: string) {
+  return {
+    platform: "mock",
+    scopeId: "group",
+    dayKey: "today",
+    userId,
+    firstSeenAt: new Date(),
+  };
+}
+
 const directSession = { platform: "mock", userId: "a", isDirect: true };
 const directSessionWithoutIsDirect = {
   platform: "mock",
@@ -359,6 +391,10 @@ function pendingMatchup(): JrcdGroupDailyMatchup {
     firstComparedAt: new Date(),
     resolvedAt: null,
   };
+}
+
+function assertMentionFree(reply: unknown): void {
+  assertTextOnly(reply as Fragment);
 }
 
 test("now 注入跨上海午夜生成不同 dayKey，且已保存 length/style 不随 seed 改变", async () => {
@@ -396,102 +432,237 @@ test("now 注入跨上海午夜生成不同 dayKey，且已保存 length/style �
   );
 });
 
-test("持久化模式注册 jrcd、bbcd 与独立拼刺刀命令", () => {
-  const { context } = setup();
+test("持久化模式六命令接入自定义多别名和空数组", () => {
+  const { context } = setup(new FakeRepository(), {
+    ...config,
+    jrcdAliases: ["每日正文", " 今日一测 "],
+    bbcdAliases: [],
+    bayonetAliases: ["决一胜负", "再拼一次"],
+    longestAliases: ["长榜一", "长榜二"],
+    shortestAliases: [],
+    fencerAliases: ["剑王榜"],
+  });
   assert.deepEqual(
     context.commands.map(({ declaration, aliases }) => ({
       declaration,
       aliases,
     })),
     [
-      { declaration: "jrcd", aliases: ["今日长度"] },
-      { declaration: "bbcd <target:user>", aliases: ["比比长度"] },
-      { declaration: "jrcd.bayonet <target:user>", aliases: ["拼刺刀"] },
-      { declaration: "jrcd.rank.longest [count:number]", aliases: ["最长榜"] },
-      { declaration: "jrcd.rank.shortest [count:number]", aliases: ["最短榜"] },
-      { declaration: "jrcd.rank.fencer [count:number]", aliases: ["击剑王榜"] },
+      { declaration: "jrcd", aliases: ["每日正文", "今日一测"] },
+      { declaration: "bbcd <target:user>", aliases: [] },
+      {
+        declaration: "jrcd.bayonet <target:user>",
+        aliases: ["决一胜负", "再拼一次"],
+      },
+      {
+        declaration: "jrcd.rank.longest [count:number]",
+        aliases: ["长榜一", "长榜二"],
+      },
+      { declaration: "jrcd.rank.shortest [count:number]", aliases: [] },
+      { declaration: "jrcd.rank.fencer [count:number]", aliases: ["剑王榜"] },
     ]
   );
 });
 
-test("排行榜处理私聊、无效 count、空榜与核心输出", async () => {
-  const current = setup();
+test("排行榜提前返回与空榜不调用成员 API，并使用配置空榜文案", async () => {
+  const current = setup(new FakeRepository(), {
+    ...config,
+    lengthRankingEmptyMessage: "长度空榜",
+    fencerRankingEmptyMessage: "击剑空榜",
+  });
+  const bot = createCountingBot({ data: [] });
+  const session = { ...groupSession, bot };
+
   assert.match(
     String(await current.longest({ session: directSession })),
     /群聊/
   );
-  assert.match(
-    String(await current.longest({ session: groupSession }, 0)),
-    /1 到 30/
-  );
-  assert.match(
-    String(await current.longest({ session: groupSession }, 1.5)),
-    /整数/
-  );
-  assert.match(
-    String(await current.longest({ session: groupSession })),
-    /没有排行榜数据/
-  );
+  assert.match(String(await current.longest({ session }, 0)), /1 到 30/);
+  assert.match(String(await current.longest({ session }, 1.5)), /整数/);
+  assertTextOnly((await current.longest({ session })) as Fragment, "长度空榜");
+  assertTextOnly((await current.shortest({ session })) as Fragment, "长度空榜");
+  assertTextOnly((await current.fencer({ session })) as Fragment, "击剑空榜");
+  assert.equal(bot.calls.length, 0);
+});
 
-  const now = new Date();
+test("三榜非空每次只查一次、无缓存并以 nick/name/id 三级降级", async () => {
+  const current = setup(new FakeRepository(), {
+    ...config,
+    longestRankingTitle: "最长标题",
+    shortestRankingTitle: "最短标题",
+    fencerRankingTitle: "击剑标题",
+  });
   current.repository.participants = [
-    {
-      platform: "mock",
-      scopeId: "group",
-      dayKey: "today",
-      userId: "a",
-      firstSeenAt: now,
-    },
-    {
-      platform: "mock",
-      scopeId: "group",
-      dayKey: "today",
-      userId: "b",
-      firstSeenAt: now,
-    },
+    participant("nick-user"),
+    participant("name-user"),
+    participant("id-user"),
   ];
   current.repository.results = [
-    { platform: "mock", dayKey: "today", userId: "a", length: 20 },
-    { platform: "mock", dayKey: "today", userId: "b", length: 10 },
+    { platform: "mock", dayKey: "today", userId: "nick-user", length: 30 },
+    { platform: "mock", dayKey: "today", userId: "name-user", length: 20 },
+    { platform: "mock", dayKey: "today", userId: "id-user", length: 10 },
   ];
-  const reply = JSON.stringify(
-    await current.longest({ session: groupSession }, 1)
-  );
-  assert.match(reply, /本群今日最长榜/);
-  assert.match(reply, /20cm/);
-  assert.match(reply, /⭐/);
-
-  const outsiderSession = { ...groupSession, userId: "outsider" };
-  const outsiderLengthReply = JSON.stringify(
-    await current.longest({ session: outsiderSession }, 1)
-  );
-  assert.match(outsiderLengthReply, /本群今日最长榜/);
-  assert.match(outsiderLengthReply, /你今天尚未参与/);
   current.repository.matchups = [
     {
       platform: "mock",
       scopeId: "group",
       dayKey: "today",
-      userLowId: "a",
-      userHighId: "b",
-      winnerUserId: "b",
+      userLowId: "name-user",
+      userHighId: "nick-user",
+      winnerUserId: "nick-user",
       resolutionType: "length",
-      firstComparedAt: now,
-      resolvedAt: now,
+      firstComparedAt: new Date(),
+      resolvedAt: new Date(),
     },
   ];
-  const zeroWinFencerReply = JSON.stringify(
-    await current.fencer({ session: groupSession }, 1)
+  const bot = createCountingBot({
+    data: [
+      { nick: "  群名片  ", user: { id: "nick-user", name: "被遮盖名称" } },
+      { nick: "   ", user: { id: "name-user", name: "  用户名称  " } },
+      { nick: "", user: { id: "id-user", name: "   " } },
+      { nick: "错误键", user: { name: "没有 id" } },
+    ],
+    next: "不得消费的分页游标",
+  });
+  const session = { ...groupSession, userId: "nick-user", bot };
+
+  const longest = await current.longest({ session }, 3);
+  assert.equal(bot.calls.length, 1);
+  const shortest = await current.shortest({ session }, 3);
+  assert.equal(bot.calls.length, 2);
+  const fencer = await current.fencer({ session }, 3);
+  assert.equal(bot.calls.length, 3);
+  assert.deepEqual(bot.calls, ["group", "group", "group"]);
+
+  const lengthText = JSON.stringify([longest, shortest]);
+  assert.match(lengthText, /最长标题/);
+  assert.match(lengthText, /最短标题/);
+  assert.match(lengthText, /群名片/);
+  assert.match(lengthText, /用户名称/);
+  assert.match(lengthText, /id-user/);
+  assert.doesNotMatch(lengthText, /被遮盖名称/);
+  assert.match(JSON.stringify(fencer), /击剑标题/);
+  for (const reply of [longest, shortest, fencer]) assertMentionFree(reply);
+
+  const repeatedBot = createCountingBot({ data: [] });
+  const repeatedSession = {
+    ...groupSession,
+    userId: "nick-user",
+    bot: repeatedBot,
+  };
+  await current.longest({ session: repeatedSession }, 3);
+  await current.longest({ session: repeatedSession }, 3);
+  assert.equal(
+    repeatedBot.calls.length,
+    2,
+    "连续两次执行必须累计查询两次，不能缓存"
   );
-  assert.match(zeroWinFencerReply, /本群今日击剑王榜/);
-  assert.match(zeroWinFencerReply, /你今天尚未击败其他用户/);
+});
+
+test("成员查询 reject、异常数据、缺 guildId/API 均回退纯文本 ID", async () => {
+  const current = setup();
+  current.repository.participants = [participant("a"), participant("b")];
+  current.repository.results = [
+    { platform: "mock", dayKey: "today", userId: "a", length: 20 },
+    { platform: "mock", dayKey: "today", userId: "b", length: 10 },
+  ];
+
+  const rejectingBot = createCountingBot(() =>
+    Promise.reject(new Error("失败"))
+  );
+  const rejected = await current.longest({
+    session: { ...groupSession, bot: rejectingBot },
+  });
+  assert.equal(rejectingBot.calls.length, 1);
+  assert.match(JSON.stringify(rejected), /a/);
+  assert.match(JSON.stringify(rejected), /b/);
+
+  const malformedBot = createCountingBot({ data: { not: "an array" } });
+  const malformed = await current.longest({
+    session: { ...groupSession, bot: malformedBot },
+  });
+  assert.equal(malformedBot.calls.length, 1);
+  assert.match(JSON.stringify(malformed), /a/);
+
+  const missingGuildBot = createCountingBot({ data: [] });
+  const missingGuild = await current.longest({
+    session: {
+      ...groupSession,
+      guildId: undefined,
+      channelId: "scope-only",
+      event: { channel: { type: 0 } },
+      bot: missingGuildBot,
+    },
+  });
+  assert.equal(missingGuildBot.calls.length, 0);
+  assert.match(JSON.stringify(missingGuild), /a/);
+
+  const missingApi = await current.longest({
+    session: { ...groupSession, bot: {} },
+  });
+  assert.match(JSON.stringify(missingApi), /a/);
+  for (const reply of [rejected, malformed, missingGuild, missingApi]) {
+    assertMentionFree(reply);
+  }
+});
+
+test("榜外调用者行复用同一成员 Map，footer 空字符串不追加", async () => {
+  const current = setup(new FakeRepository(), {
+    ...config,
+    lengthRankingNotParticipatedMessage: "",
+    fencerRankingZeroWinsMessage: "",
+  });
+  current.repository.participants = [
+    participant("top"),
+    participant("middle"),
+    participant("caller"),
+  ];
+  current.repository.results = [
+    { platform: "mock", dayKey: "today", userId: "top", length: 30 },
+    { platform: "mock", dayKey: "today", userId: "middle", length: 20 },
+    { platform: "mock", dayKey: "today", userId: "caller", length: 10 },
+  ];
+  current.repository.matchups = [
+    {
+      platform: "mock",
+      scopeId: "group",
+      dayKey: "today",
+      userLowId: "middle",
+      userHighId: "top",
+      winnerUserId: "top",
+      resolutionType: "length",
+      firstComparedAt: new Date(),
+      resolvedAt: new Date(),
+    },
+  ];
+  const bot = createCountingBot({
+    data: [
+      { nick: "榜首", user: { id: "top", name: "top name" } },
+      { nick: "调用者", user: { id: "caller", name: "caller name" } },
+    ],
+  });
+  const session = { ...groupSession, userId: "caller", bot };
+
+  const lengthReply = await current.longest({ session }, 1);
+  assert.equal(bot.calls.length, 1);
+  const lengthText = JSON.stringify(lengthReply);
+  assert.match(lengthText, /1\. 榜首 30cm/);
+  assert.match(lengthText, /3\. 调用者 10cm ⭐/);
+  assert.doesNotMatch(lengthText, /尚未参与/);
+
+  const fencerReply = await current.fencer({ session }, 1);
+  assert.equal(bot.calls.length, 2);
+  assert.doesNotMatch(JSON.stringify(fencerReply), /尚未击败/);
+  assertMentionFree(lengthReply);
+  assertMentionFree(fencerReply);
 });
 
 test("jrcd 使用持久化权威结果，群聊参与而私聊只保存", async () => {
   const group = setup();
   group.repository.persisted.set("a", { length: 29, style: "male" });
-  const reply = (await group.jrcd({ session: groupSession })) as any[];
-  assert.equal(reply[1], "male-29");
+  const reply = await group.jrcd({ session: groupSession });
+  assertTextOnly(reply as Fragment, "male-29");
+  assertMentionFree(reply);
   assert.equal(group.repository.dailyCalls.length, 1);
   assert.equal(group.repository.participationCalls.length, 1);
   assert.equal(group.repository.transactionCalls, 1);
@@ -517,6 +688,10 @@ test("bbcd 群聊持久化双方参与并把等长/不等长权威长度传给 m
     current.repository.persisted.set("a", { length: aLength, style: "male" });
     current.repository.persisted.set("b", { length: bLength, style: "female" });
     const reply = await current.bbcd({ session: groupSession }, "mock:b");
+    const text = getReplyText(reply as Fragment);
+    assert.match(text, /你/);
+    assert.match(text, /对方/);
+    assertMentionFree(reply);
     assert.equal(current.repository.participationCalls.length, 2);
     assert.equal(current.repository.matchupCalls.length, 1);
     assert.equal(current.repository.matchupCalls[0].userALength, aLength);
@@ -525,6 +700,111 @@ test("bbcd 群聊持久化双方参与并把等长/不等长权威长度传给 m
     if (aLength === bLength) {
       assert.match(JSON.stringify(reply), /拼刺刀/);
     }
+  }
+});
+
+test("配置文案与外部显示名中的消息标记始终归一化为纯文本", async () => {
+  const malicious =
+    '恶意<at id="victim"/><img src="x"/><execute>boom</execute>';
+  const maliciousConfig = {
+    ...config,
+    maleLengthVeryLarge: malicious,
+    maleLengthLarge: malicious,
+    maleLengthMedium: malicious,
+    maleLengthSmall: malicious,
+    maleLengthVerySmall: malicious,
+    maleLengthZero: malicious,
+    femaleLengthVeryLarge: malicious,
+    femaleLengthLarge: malicious,
+    femaleLengthMedium: malicious,
+    femaleLengthSmall: malicious,
+    femaleLengthVerySmall: malicious,
+    femaleLengthZero: malicious,
+    instantEqualMessage: malicious,
+    persistentEqualMessage: malicious,
+    longerLargeGapMessage: malicious,
+    longerMediumGapMessage: malicious,
+    longerSmallGapMessage: malicious,
+    shorterLargeGapMessage: malicious,
+    shorterMediumGapMessage: malicious,
+    shorterSmallGapMessage: malicious,
+    bayonetWinnerMessage: `胜者=\${winner};${malicious}`,
+    bayonetLengthWinnerMessage: `胜者=\${winner};${malicious}`,
+    longestRankingTitle: malicious,
+    shortestRankingTitle: malicious,
+    fencerRankingTitle: malicious,
+    lengthRankingEmptyMessage: malicious,
+    fencerRankingEmptyMessage: malicious,
+    lengthRankingNotParticipatedMessage: malicious,
+    fencerRankingZeroWinsMessage: malicious,
+  };
+  const current = setup(new FakeRepository(), maliciousConfig);
+
+  current.repository.persisted.set("a", { length: 12, style: "male" });
+  current.repository.persisted.set("b", { length: 12, style: "female" });
+  const jrcdReply = await current.jrcd({ session: groupSession });
+  const equalReply = await current.bbcd({ session: groupSession }, "mock:b");
+
+  current.repository.persisted.set("b", { length: 3, style: "female" });
+  const normalReply = await current.bbcd({ session: groupSession }, "mock:b");
+
+  current.repository.matchup = {
+    ...pendingMatchup(),
+    winnerUserId: "a",
+    resolutionType: "bayonet",
+    resolvedAt: new Date(),
+  };
+  const bayonetReply = await current.bayonet(
+    { session: groupSession },
+    "mock:b"
+  );
+
+  const emptyLengthReply = await current.longest({ session: groupSession });
+  const emptyFencerReply = await current.fencer({ session: groupSession });
+
+  current.repository.participants = [participant("malicious-user")];
+  current.repository.results = [
+    { platform: "mock", dayKey: "today", userId: "malicious-user", length: 30 },
+  ];
+  current.repository.matchups = [
+    {
+      platform: "mock",
+      scopeId: "group",
+      dayKey: "today",
+      userLowId: "malicious-user",
+      userHighId: "other",
+      winnerUserId: "malicious-user",
+      resolutionType: "length",
+      firstComparedAt: new Date(),
+      resolvedAt: new Date(),
+    },
+  ];
+  const bot = createCountingBot({
+    data: [
+      { nick: malicious, user: { id: "malicious-user", name: "fallback" } },
+    ],
+  });
+  const rankingSession = { ...groupSession, userId: "caller", bot };
+  const nonEmptyLengthReply = await current.longest({
+    session: rankingSession,
+  });
+  const nonEmptyFencerReply = await current.fencer({ session: rankingSession });
+
+  for (const reply of [
+    jrcdReply,
+    equalReply,
+    normalReply,
+    bayonetReply,
+    emptyLengthReply,
+    emptyFencerReply,
+    nonEmptyLengthReply,
+    nonEmptyFencerReply,
+  ]) {
+    assertTextOnly(reply as Fragment);
+    const text = getReplyText(reply as Fragment);
+    assert.match(text, /<at id="victim"\/>/);
+    assert.match(text, /<img src="x"\/>/);
+    assert.match(text, /<execute>boom<\/execute>/);
   }
 });
 
@@ -559,7 +839,10 @@ test("bbcd 私聊仍按持久化结果回复但不写 participation/matchup，�
   current.repository.persisted.set("a", { length: 3, style: "male" });
   current.repository.persisted.set("b", { length: 22, style: "female" });
   const reply = await current.bbcd({ session: directSession }, "mock:b");
-  assert.ok(Array.isArray(reply));
+  const text = getReplyText(reply as Fragment);
+  assert.match(text, /你/);
+  assert.match(text, /对方/);
+  assertMentionFree(reply);
   assert.equal(current.repository.dailyCalls.length, 2);
   assert.equal(current.repository.participationCalls.length, 0);
   assert.equal(current.repository.matchupCalls.length, 0);
@@ -573,7 +856,9 @@ test("bbcd 私聊仍按持久化结果回复但不写 participation/matchup，�
     { session: directSessionWithoutIsDirect },
     "mock:b"
   );
-  assert.ok(Array.isArray(undefinedReply));
+  assertTextOnly(undefinedReply as Fragment);
+  assertMentionFree(undefinedReply);
+
   assert.equal(undefinedDirect.repository.participationCalls.length, 0);
   assert.equal(undefinedDirect.repository.matchupCalls.length, 0);
   assert.equal(undefinedDirect.repository.transactionCalls, 0);
@@ -601,18 +886,26 @@ test("拼刺刀处理无记录、跨平台与自配对", async () => {
   assert.equal(current.repository.resolveCalls.length, 0);
 });
 
-test("拼刺刀已有胜者直接展示权威结果，长度胜者不冒充重抽", async () => {
-  const current = setup();
-  current.repository.matchup = {
-    ...pendingMatchup(),
-    winnerUserId: "b",
-    resolutionType: "length",
-    resolvedAt: new Date(),
-  };
-  const reply = await current.bayonet({ session: groupSession }, "mock:b");
-  assert.match(JSON.stringify(reply), /今日比较胜者/);
-  assert.doesNotMatch(JSON.stringify(reply), /拼刺刀胜者/);
-  assert.equal(current.repository.resolveCalls.length, 0);
+test("拼刺刀已有长度胜者按配置渲染你/对方且不重抽", async () => {
+  for (const [winnerUserId, winner] of [
+    ["a", "你"],
+    ["b", "对方"],
+  ] as const) {
+    const current = setup(new FakeRepository(), {
+      ...config,
+      bayonetLengthWinnerMessage: "长度赢家=${winner};${winner}",
+    });
+    current.repository.matchup = {
+      ...pendingMatchup(),
+      winnerUserId,
+      resolutionType: "length",
+      resolvedAt: new Date(),
+    };
+    const reply = await current.bayonet({ session: groupSession }, "mock:b");
+    assertTextOnly(reply as Fragment, `长度赢家=${winner};${winner}`);
+    assertMentionFree(reply);
+    assert.equal(current.repository.resolveCalls.length, 0);
+  }
 });
 
 test("拼刺刀拒绝缺失、不等长或残留已决元数据的异常待决记录", async () => {
@@ -644,21 +937,29 @@ test("拼刺刀拒绝缺失、不等长或残留已决元数据的异常待决�
   }
 });
 
-test("拼刺刀仅在权威日结果等长时 resolve 一次并返回权威胜者", async () => {
-  const current = setup();
-  current.repository.matchup = pendingMatchup();
-  current.repository.results = [dailyResult("a", 12), dailyResult("b", 12)];
-  current.repository.resolved = {
-    ...pendingMatchup(),
-    winnerUserId: "b",
-    resolutionType: "bayonet",
-    resolvedAt: new Date(),
-  };
-  const reply = await current.bayonet({ session: groupSession }, "mock:b");
-  assert.equal(current.repository.resolveCalls.length, 1);
-  assert.ok(
-    ["a", "b"].includes(current.repository.resolveCalls[0].winnerUserId)
-  );
-  assert.match(JSON.stringify(reply), /拼刺刀胜者/);
-  assert.match(JSON.stringify(reply), /b/);
+test("新拼刺刀决胜按权威赢家和配置渲染你/对方", async () => {
+  for (const [winnerUserId, winner] of [
+    ["a", "你"],
+    ["b", "对方"],
+  ] as const) {
+    const current = setup(new FakeRepository(), {
+      ...config,
+      bayonetWinnerMessage: "刺刀赢家=${winner}",
+    });
+    current.repository.matchup = pendingMatchup();
+    current.repository.results = [dailyResult("a", 12), dailyResult("b", 12)];
+    current.repository.resolved = {
+      ...pendingMatchup(),
+      winnerUserId,
+      resolutionType: "bayonet",
+      resolvedAt: new Date(),
+    };
+    const reply = await current.bayonet({ session: groupSession }, "mock:b");
+    assert.equal(current.repository.resolveCalls.length, 1);
+    assert.ok(
+      ["a", "b"].includes(current.repository.resolveCalls[0].winnerUserId)
+    );
+    assertTextOnly(reply as Fragment, `刺刀赢家=${winner}`);
+    assertMentionFree(reply);
+  }
 });
