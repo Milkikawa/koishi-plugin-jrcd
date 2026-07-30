@@ -38,10 +38,13 @@ export function compareDailyResults(
 
 export function selectComparisonMessage(
   result: ComparisonResult,
-  config: Config
+  config: Config,
+  options: { canUseBayonet?: boolean } = {}
 ): string {
   if (result.relation === "equal") {
-    return "使用“拼刺刀”命令即可决出胜负！";
+    return options.canUseBayonet
+      ? "使用“拼刺刀”命令即可决出胜负！"
+      : "今天平分秋色！";
   }
 
   if (result.relation === "longer") {

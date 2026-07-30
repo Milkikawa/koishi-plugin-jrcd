@@ -1,13 +1,14 @@
 import { Context } from "koishi";
 import { registerInstantCommands } from "./commands";
-import { Config } from "./config";
+import { Config, validateConfig } from "./config";
 import { registerRankingPlugin } from "./ranking-plugin";
 
 export const name = "jrcd";
 
-export { Config };
+export { Config, validateConfig };
 
 export function apply(ctx: Context, config: Config): void {
+  validateConfig(config);
   if (!config.enableRanking) {
     registerInstantCommands(ctx, config);
     return;

@@ -3,6 +3,7 @@ import test from "node:test";
 
 import type { Config } from "../src/config";
 import { registerInstantCommands } from "../src/commands";
+import { createDailyResult } from "../src/daily";
 import {
   createUserIdentity,
   getGroupScopeId,
@@ -89,6 +90,8 @@ class FakeContext {
     create: async (_table: string, data: unknown) => data,
     set: async () => ({}),
     remove: async () => ({}),
+    transact: async (callback: (database: unknown) => Promise<unknown>) =>
+      callback(this.database),
   };
   middlewareCalls = 0;
 
@@ -164,8 +167,38 @@ test("identity helper 创建身份、识别群作用域并稳定规范化用户�
     "guild"
   );
   assert.equal(
-    getGroupScopeId({ isDirect: false, channelId: "channel" } as never),
+    getGroupScopeId({
+      isDirect: false,
+      channelId: "channel",
+      event: { channel: { id: "channel", type: 0 } },
+    } as never),
     "channel"
+  );
+  assert.equal(
+    getGroupScopeId({ isDirect: false, channelId: "unknown-channel" } as never),
+    undefined
+  );
+  assert.equal(
+    getGroupScopeId({ channelId: "direct-channel" } as never),
+    undefined
+  );
+  assert.equal(
+    getGroupScopeId({
+      channelId: "direct-channel",
+      event: { channel: { id: "direct-channel", type: 1 } },
+    } as never),
+    undefined
+  );
+  assert.equal(
+    getGroupScopeId({
+      channelId: "group-channel",
+      event: { channel: { id: "group-channel", type: 0 } },
+    } as never),
+    "group-channel"
+  );
+  assert.equal(
+    getGroupScopeId({ guildId: "guild", channelId: "channel" } as never),
+    "guild"
   );
   assert.deepEqual(normalizeUserPair("z", "a"), ["a", "z"]);
   assert.deepEqual(normalizeUserPair("a", "z"), ["a", "z"]);
@@ -201,7 +234,7 @@ test("bbcd action 返回缺目标和跨平台提示", () => {
   assert.equal(action({ session }, "other:target"), "暂不支持跨平台比较。");
 });
 
-test("bbcd action 对同平台非数字目标返回 Fragment", () => {
+test("bbcd action 对同平台非数字目标返回 Fragment，并拒绝自比较", () => {
   const context = createRegisteredContext();
   const action = context.commands[1]?.action;
   assert.ok(action);
@@ -214,6 +247,39 @@ test("bbcd action 对同平台非数字目标返回 Fragment", () => {
   assert.ok(Array.isArray(result));
   assert.ok(result.length > 0);
   assert.notEqual(typeof result, "string");
+  assert.equal(
+    action(
+      { session: { platform: "mock", userId: "current-user" } },
+      "mock:current-user"
+    ),
+    "不能和自己比较。"
+  );
+});
+
+test("即时模式等长回复不提拼刺刀命令", () => {
+  let targetUserId = "target-0";
+  const currentResult = createDailyResult(config.seed, "mock:current-user");
+  for (let index = 0; index < 1000; index++) {
+    const candidate = `target-${index}`;
+    if (
+      createDailyResult(config.seed, `mock:${candidate}`).length ===
+      currentResult.length
+    ) {
+      targetUserId = candidate;
+      break;
+    }
+  }
+  const context = createRegisteredContext();
+  const action = context.commands[1]?.action;
+  assert.ok(action);
+  const reply = JSON.stringify(
+    action(
+      { session: { platform: "mock", userId: "current-user" } },
+      `mock:${targetUserId}`
+    )
+  );
+  assert.match(reply, /平分秋色/);
+  assert.doesNotMatch(reply, /拼刺刀/);
 });
 
 test("apply 默认只注册即时命令且不 inject database", () => {

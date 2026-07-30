@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { Config } from "../src/config";
+import { Config, validateConfig } from "../src/config";
 
 const requiredSections = [
   { title: "每日结果", keys: ["seed"] },
@@ -86,9 +86,15 @@ test("Config 解析结果保留现有键且维持扁平数据契约", () => {
     false
   );
 });
-
-test("retentionDays 拒绝小于 2 的值", () => {
-  assert.throws(() => Config({ ...Config(), retentionDays: 1 }));
+test("排行榜数值配置拒绝越界与小数", () => {
+  const base = Config();
+  for (const rankingDefaultLimit of [0, 31, 1.5]) {
+    assert.throws(() => validateConfig({ ...base, rankingDefaultLimit }));
+  }
+  for (const retentionDays of [1, 2.5]) {
+    assert.throws(() => validateConfig({ ...base, retentionDays }));
+  }
+  assert.doesNotThrow(() => validateConfig(base));
 });
 
 test("Config 自定义值解析和精简后仍保持扁平结构", () => {

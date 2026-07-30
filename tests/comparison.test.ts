@@ -97,12 +97,15 @@ test("六个 Config 文案字段按长短和差距语义映射", () => {
   );
 });
 
-test("相等时明确提示使用拼刺刀命令且不读取六个差距字段", () => {
+test("相等文案按是否可使用拼刺刀区分模式", () => {
+  const comparison = {
+    relation: "equal",
+    difference: 0,
+    tier: "equal",
+  } as const;
+  assert.equal(selectComparisonMessage(comparison, config), "今天平分秋色！");
   assert.equal(
-    selectComparisonMessage(
-      { relation: "equal", difference: 0, tier: "equal" },
-      config
-    ),
+    selectComparisonMessage(comparison, config, { canUseBayonet: true }),
     "使用“拼刺刀”命令即可决出胜负！"
   );
 });

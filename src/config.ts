@@ -27,6 +27,19 @@ export interface Config {
   femaleLengthZero: string;
 }
 
+export function validateConfig(config: Config): void {
+  if (
+    !Number.isInteger(config.rankingDefaultLimit) ||
+    config.rankingDefaultLimit < 1 ||
+    config.rankingDefaultLimit > 30
+  ) {
+    throw new RangeError("rankingDefaultLimit 必须是 1 到 30 之间的整数");
+  }
+  if (!Number.isInteger(config.retentionDays) || config.retentionDays < 2) {
+    throw new RangeError("retentionDays 必须是至少为 2 的整数");
+  }
+}
+
 export const Config: Schema<Config> = Schema.intersect([
   Schema.object({
     seed: Schema.string()
@@ -44,10 +57,14 @@ export const Config: Schema<Config> = Schema.intersect([
         "启用排行榜与持久化模式；需要 Koishi database 服务，并会创建三张 jrcd 业务表。"
       ),
     rankingDefaultLimit: Schema.number()
+      .min(1)
+      .max(30)
+      .step(1)
       .default(10)
       .description("排行榜未指定数量时的默认条目数；命令最多显示 30 条。"),
     retentionDays: Schema.number()
       .min(2)
+      .step(1)
       .default(3)
       .description(
         "排行榜数据保留的上海自然日数量（包含当天），默认 3、最少 2；启动及每 6 小时清理。"

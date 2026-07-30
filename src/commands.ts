@@ -19,9 +19,10 @@ export function formatComparisonReply(
   current: UserIdentity,
   target: UserIdentity,
   comparison: ComparisonResult,
-  config: Config
+  config: Config,
+  options: { canUseBayonet?: boolean } = {}
 ): Fragment {
-  const message = selectComparisonMessage(comparison, config);
+  const message = selectComparisonMessage(comparison, config, options);
 
   if (comparison.relation === "equal") {
     return [
@@ -69,6 +70,7 @@ export function registerInstantCommands(ctx: Context, config: Config): void {
       if (parsedTarget.platform !== session.platform) {
         return "暂不支持跨平台比较。";
       }
+      if (parsedTarget.userId === session.userId) return "不能和自己比较。";
 
       const current = createUserIdentity(session.platform, session.userId);
       const now = new Date();
