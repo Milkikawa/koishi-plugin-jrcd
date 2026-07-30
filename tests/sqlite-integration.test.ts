@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Context } from "koishi";
+import { Context, type Fragment } from "koishi";
 import SQLite from "@koishijs/plugin-database-sqlite";
 
 import { Config, type Config as JrcdConfig } from "../src/config";
@@ -15,6 +15,7 @@ import {
 import { RANKING_CLEANUP_INTERVAL } from "../src/ranking-plugin";
 import { buildFencerRanking, buildLengthRanking } from "../src/ranking";
 import { JrcdRepository } from "../src/repository";
+import { assertTextOnly, getReplyText } from "./fragment";
 
 const platform = "sqlite-integration";
 const scopeId = "group-1";
@@ -635,13 +636,22 @@ test("真实 Koishi 插件生命周期注册并执行六命令，挂载真实清
       "测试种子必须生成不同长度以区分榜单方向"
     );
 
+    const pluginReplies: unknown[] = [];
+    const assertNoAt = (reply: unknown) => {
+      pluginReplies.push(reply);
+      assertTextOnly(reply as Fragment);
+    };
+
     const aliceReply = await action("jrcd")({ session: session("alice") });
-    assert.match(JSON.stringify(aliceReply), /alice/);
+    assertNoAt(aliceReply);
     const comparisonReply = await action("bbcd")(
       { session: session("alice") },
       `${platform}:bob`
     );
-    assert.ok(Array.isArray(comparisonReply));
+    const comparisonText = getReplyText(comparisonReply as Fragment);
+    assert.match(comparisonText, /你/);
+    assert.match(comparisonText, /对方/);
+    assertNoAt(comparisonReply);
 
     const repository = new JrcdRepository(ctx.database);
     const [
@@ -675,6 +685,7 @@ test("真实 Koishi 插件生命周期注册并执行六命令，挂载真实清
       `${platform}:bob`
     );
     assert.match(JSON.stringify(invalidBayonetReply), /不是有效的等长待决记录/);
+    assertNoAt(invalidBayonetReply);
 
     await ctx.database.set(
       DAILY_RESULT_TABLE,
@@ -685,12 +696,16 @@ test("真实 Koishi 插件生命周期注册并执行六命令，挂载真实清
       { session: session("alice") },
       `${platform}:bob`
     );
-    assert.match(JSON.stringify(bayonetReply), /拼刺刀胜者/);
     matchup = (
       await repository.getGroupDailyMatchups(platform, scopeId, today)
     )[0];
     assert.ok(matchup.winnerUserId);
     assert.equal(matchup.resolutionType, "bayonet");
+    assertTextOnly(
+      bayonetReply as Fragment,
+      `拼刺刀胜者是${matchup.winnerUserId === "alice" ? "你" : "对方"}。`
+    );
+    assertNoAt(bayonetReply);
 
     const longestReply = await action("jrcd.rank.longest")(
       { session: session("alice") },
@@ -707,6 +722,10 @@ test("真实 Koishi 插件生命周期注册并执行六命令，挂载真实清
     assert.match(JSON.stringify(longestReply), /本群今日最长榜/);
     assert.match(JSON.stringify(shortestReply), /本群今日最短榜/);
     assert.match(JSON.stringify(fencerReply), /本群今日击剑王榜/);
+    assertNoAt(longestReply);
+    assertNoAt(shortestReply);
+    assertNoAt(fencerReply);
+    assert.equal(pluginReplies.length, 7);
 
     const [participants, results, matchups] = await Promise.all([
       repository.getGroupDailyParticipants(platform, scopeId, today),

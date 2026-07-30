@@ -12,6 +12,7 @@ import {
 } from "../src/models";
 import { registerPersistentCommands } from "../src/ranking-commands";
 import { JrcdRepository } from "../src/repository";
+import { assertTextOnly, getReplyText } from "./fragment";
 
 const fixedNow = new Date("2026-07-29T08:00:00.000Z");
 const dayKey = getShanghaiDayKey(fixedNow);
@@ -21,19 +22,24 @@ type SessionLike = {
   userId: string;
   isDirect: boolean;
   guildId?: string;
+  bot?: {
+    getGuildMemberList(guildId: string): Promise<unknown>;
+  };
   event: { channel: { type: Universal.Channel.Type } };
 };
 
 function groupSession(
   userId: string,
   guildId: string,
-  platform = "test"
+  platform = "test",
+  bot?: SessionLike["bot"]
 ): SessionLike {
   return {
     platform,
     userId,
     isDirect: false,
     guildId,
+    bot,
     event: { channel: { type: Universal.Channel.Type.TEXT } },
   };
 }
@@ -96,7 +102,26 @@ test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务�
   const config = Config({
     enableRanking: true,
     seed: findEqualSeed(),
+    jrcdAliases: ["今日正文"],
+    bbcdAliases: ["今日比较"],
+    bayonetAliases: ["今日决胜"],
+    longestAliases: ["今日长榜"],
+    shortestAliases: ["今日短榜"],
+    fencerAliases: ["今日剑榜"],
+    fencerRankingTitle: "自定义击剑标题",
   }) as JrcdConfig;
+  const memberListCalls: string[] = [];
+  const bot = {
+    async getGuildMemberList(guildId: string) {
+      memberListCalls.push(guildId);
+      return {
+        data: [
+          { nick: "甲群名片", user: { id: "a", name: "甲名称" } },
+          { nick: "", user: { id: "b", name: "乙名称" } },
+        ],
+      };
+    },
+  };
 
   try {
     await ctx.start();
@@ -105,8 +130,8 @@ test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务�
       now: () => fixedNow,
     });
 
-    const guildOne = groupSession("a", "guild-1");
-    const compared = await executeText(ctx, guildOne, "bbcd @test:b");
+    const guildOne = groupSession("a", "guild-1", "test", bot);
+    const compared = await executeText(ctx, guildOne, "今日比较 @test:b");
     assert.equal(compared.argv.command?.name, "bbcd");
     assert.deepEqual(compared.argv.args, ["test:b"]);
     assert.match(JSON.stringify(compared.reply), /拼刺刀/);
@@ -123,7 +148,9 @@ test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务�
     assert.equal(pending.resolutionType, null);
     assert.equal(pending.resolvedAt, null);
 
-    const firstBayonet = await executeText(ctx, guildOne, "拼刺刀 @test:b");
+    assert.equal(memberListCalls.length, 0, "bbcd 不得调用成员 API");
+
+    const firstBayonet = await executeText(ctx, guildOne, "今日决胜 @test:b");
     assert.equal(firstBayonet.argv.command?.name, "jrcd.bayonet");
     assert.deepEqual(firstBayonet.argv.args, ["test:b"]);
     const authoritative = await repository.getMatchup({
@@ -135,23 +162,33 @@ test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务�
     });
     assert.ok(authoritative?.winnerUserId);
 
-    const secondBayonet = await executeText(ctx, guildOne, "拼刺刀 @test:b");
+    const secondBayonet = await executeText(ctx, guildOne, "今日决胜 @test:b");
     assert.equal(secondBayonet.argv.command?.name, "jrcd.bayonet");
     assert.deepEqual(secondBayonet.argv.args, ["test:b"]);
     assert.deepEqual(secondBayonet.reply, firstBayonet.reply);
-    assert.match(
-      JSON.stringify(secondBayonet.reply),
-      new RegExp(authoritative.winnerUserId)
+    assertTextOnly(
+      secondBayonet.reply as never,
+      `拼刺刀胜者是${authoritative.winnerUserId === "a" ? "你" : "对方"}。`
     );
-    assert.doesNotMatch(JSON.stringify(secondBayonet.reply), /\\n/);
+    assert.doesNotMatch(getReplyText(secondBayonet.reply as never), /\n/);
 
-    const ranking = await executeText(ctx, guildOne, "击剑王榜 10");
+    assert.equal(memberListCalls.length, 0, "拼刺刀不得调用成员 API");
+
+    const ranking = await executeText(ctx, guildOne, "今日剑榜 10");
     assert.equal(ranking.argv.command?.name, "jrcd.rank.fencer");
     assert.deepEqual(ranking.argv.args, [10]);
-    assert.match(JSON.stringify(ranking.reply), /本群今日击剑王榜/);
+    assert.match(JSON.stringify(ranking.reply), /自定义击剑标题/);
     assert.match(JSON.stringify(ranking.reply), /1 胜/);
+    assert.match(JSON.stringify(ranking.reply), /甲群名片|乙名称/);
+    assert.doesNotMatch(JSON.stringify(ranking.reply), /<at/i);
+    assert.deepEqual(memberListCalls, ["guild-1"]);
 
-    await executeText(ctx, groupSession("guild-two-user", "guild-2"), "jrcd");
+    await executeText(
+      ctx,
+      groupSession("guild-two-user", "guild-2"),
+      "今日正文"
+    );
+    assert.deepEqual(memberListCalls, ["guild-1"], "jrcd 不得调用成员 API");
     const guildOneParticipants = await repository.getGroupDailyParticipants(
       "test",
       "guild-1",
