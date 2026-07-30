@@ -1,10 +1,25 @@
 import { Schema } from "koishi";
+import {
+  normalizeCommandAliases,
+  type CommandAliasConfig,
+} from "./command-aliases";
 
-export interface Config {
+export interface Config extends CommandAliasConfig {
   seed: string;
   enableRanking: boolean;
   rankingDefaultLimit: number;
   retentionDays: number;
+  longestRankingTitle: string;
+  shortestRankingTitle: string;
+  fencerRankingTitle: string;
+  lengthRankingEmptyMessage: string;
+  fencerRankingEmptyMessage: string;
+  lengthRankingNotParticipatedMessage: string;
+  fencerRankingZeroWinsMessage: string;
+  instantEqualMessage: string;
+  persistentEqualMessage: string;
+  bayonetLengthWinnerMessage: string;
+  bayonetWinnerMessage: string;
   longerLargeGapMessage: string;
   longerMediumGapMessage: string;
   longerSmallGapMessage: string;
@@ -38,6 +53,7 @@ export function validateConfig(config: Config): void {
   if (!Number.isInteger(config.retentionDays) || config.retentionDays < 2) {
     throw new RangeError("retentionDays 必须是至少为 2 的整数");
   }
+  normalizeCommandAliases(config);
 }
 
 export const Config: Schema<Config> = Schema.intersect([
@@ -70,7 +86,81 @@ export const Config: Schema<Config> = Schema.intersect([
         "排行榜数据保留的上海自然日数量（包含当天），默认 3、最少 2；启动及每 6 小时清理。"
       ),
   })
-    .description("排行榜与持久化")
+    .experimental()
+    .description(
+      "排行榜与持久化（实验性）：请先在真实 OneBot 小群试运行，并在启用前备份数据库。"
+    )
+    .collapse(),
+  Schema.object({
+    jrcdAliases: Schema.array(String)
+      .default(["今日长度"])
+      .description("jrcd 的别名；空数组表示不注册额外别名。"),
+    bbcdAliases: Schema.array(String)
+      .default(["比比长度"])
+      .description("bbcd 的别名；空数组表示不注册额外别名。"),
+    bayonetAliases: Schema.array(String)
+      .default(["拼刺刀"])
+      .description("jrcd.bayonet 的别名；空数组表示不注册额外别名。"),
+    longestAliases: Schema.array(String)
+      .default(["最长榜"])
+      .description("jrcd.rank.longest 的别名；空数组表示不注册额外别名。"),
+    shortestAliases: Schema.array(String)
+      .default(["最短榜"])
+      .description("jrcd.rank.shortest 的别名；空数组表示不注册额外别名。"),
+    fencerAliases: Schema.array(String)
+      .default(["击剑王榜"])
+      .description("jrcd.rank.fencer 的别名；空数组表示不注册额外别名。"),
+  })
+    .description("命令别名")
+    .collapse(),
+  Schema.object({
+    longestRankingTitle: Schema.string()
+      .default("本群今日最长榜")
+      .description("最长榜标题。"),
+    shortestRankingTitle: Schema.string()
+      .default("本群今日最短榜")
+      .description("最短榜标题。"),
+    fencerRankingTitle: Schema.string()
+      .default("本群今日击剑王榜")
+      .description("击剑王榜标题。"),
+    lengthRankingEmptyMessage: Schema.string()
+      .role("textarea")
+      .default("本群今天还没有排行榜数据。")
+      .description("最长榜和最短榜为空时的提示。"),
+    fencerRankingEmptyMessage: Schema.string()
+      .role("textarea")
+      .default("本群今天还没有击剑胜者。")
+      .description("击剑王榜为空时的提示。"),
+    lengthRankingNotParticipatedMessage: Schema.string()
+      .role("textarea")
+      .default("你今天尚未参与。")
+      .description("查看非空长度榜但调用者未参与时的提示。"),
+    fencerRankingZeroWinsMessage: Schema.string()
+      .role("textarea")
+      .default("你今天尚未击败其他用户。")
+      .description("查看非空击剑王榜但调用者零胜时的提示。"),
+    instantEqualMessage: Schema.string()
+      .role("textarea")
+      .default("今天平分秋色！")
+      .description("即时模式比较结果等长时追加的提示。"),
+    persistentEqualMessage: Schema.string()
+      .role("textarea")
+      .default("使用“拼刺刀”命令即可决出胜负！")
+      .description("持久化模式比较结果等长时追加的拼刺刀引导。"),
+    bayonetLengthWinnerMessage: Schema.string()
+      .role("textarea")
+      .default("今日比较胜者是${winner}。")
+      .description(
+        "已按长度决胜时的业务结果文案（${winner} 会替换为你或对方）。"
+      ),
+    bayonetWinnerMessage: Schema.string()
+      .role("textarea")
+      .default("拼刺刀胜者是${winner}。")
+      .description(
+        "拼刺刀决胜时的业务结果文案（${winner} 会替换为你或对方）。"
+      ),
+  })
+    .description("业务文案")
     .collapse(),
   Schema.object({
     longerLargeGapMessage: Schema.string()
