@@ -6,6 +6,10 @@ import { Config } from "../src/config";
 const requiredSections = [
   { title: "每日结果", keys: ["seed"] },
   {
+    title: "排行榜与持久化",
+    keys: ["enableRanking", "rankingDefaultLimit", "retentionDays"],
+  },
+  {
     title: "比较文案",
     keys: [
       "longerLargeGapMessage",
@@ -67,6 +71,9 @@ test("Config 解析结果保留现有键且维持扁平数据契约", () => {
   );
   const config = Config();
 
+  assert.equal(config.enableRanking, false);
+  assert.equal(config.rankingDefaultLimit, 10);
+  assert.equal(config.retentionDays, 3);
   assert.equal(sectionKeys.length, new Set(sectionKeys).size);
   for (const key of requiredConfigKeys) {
     assert.ok(sectionKeys.includes(key), `Schema 缺少现有配置键 ${key}`);
@@ -78,6 +85,10 @@ test("Config 解析结果保留现有键且维持扁平数据契约", () => {
     ),
     false
   );
+});
+
+test("retentionDays 拒绝小于 2 的值", () => {
+  assert.throws(() => Config({ ...Config(), retentionDays: 1 }));
 });
 
 test("Config 自定义值解析和精简后仍保持扁平结构", () => {

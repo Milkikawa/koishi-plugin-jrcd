@@ -2,6 +2,9 @@ import { Schema } from "koishi";
 
 export interface Config {
   seed: string;
+  enableRanking: boolean;
+  rankingDefaultLimit: number;
+  retentionDays: number;
   longerLargeGapMessage: string;
   longerMediumGapMessage: string;
   longerSmallGapMessage: string;
@@ -29,10 +32,28 @@ export const Config: Schema<Config> = Schema.intersect([
     seed: Schema.string()
       .default("SA9873ZASD87")
       .description(
-        "用于生成每日固定结果的随机种子；修改后所有用户的结果都会变化。"
+        "每日结果随机种子。即时模式修改后会立即改变当天结果；排行榜模式已保存结果不变，但当天尚未保存的用户会使用新种子，请勿在当天修改。"
       ),
   })
     .description("每日结果")
+    .collapse(),
+  Schema.object({
+    enableRanking: Schema.boolean()
+      .default(false)
+      .description(
+        "启用排行榜与持久化模式；需要 Koishi database 服务，并会创建三张 jrcd 业务表。"
+      ),
+    rankingDefaultLimit: Schema.number()
+      .default(10)
+      .description("排行榜未指定数量时的默认条目数；命令最多显示 30 条。"),
+    retentionDays: Schema.number()
+      .min(2)
+      .default(3)
+      .description(
+        "排行榜数据保留的上海自然日数量（包含当天），默认 3、最少 2；启动及每 6 小时清理。"
+      ),
+  })
+    .description("排行榜与持久化")
     .collapse(),
   Schema.object({
     longerLargeGapMessage: Schema.string()

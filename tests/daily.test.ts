@@ -4,8 +4,10 @@ import test from "node:test";
 import {
   createDailyResult,
   formatDailyResult,
+  getRetentionCutoffDayKey,
   getShanghaiDayKey,
   javaStringHash,
+  offsetShanghaiDayKey,
   randomInRange,
 } from "../src/daily";
 
@@ -154,6 +156,43 @@ test("上海日期在 UTC 15:59:59 与 16:00:00 之间跨日，并拒绝 Invalid
     () => getShanghaiDayKey(new Date(Number.NaN)),
     (error) =>
       error instanceof RangeError && error.message === "date 必须是有效日期"
+  );
+});
+
+test("上海 dayKey 偏移正确跨月、闰年和年界", () => {
+  assert.equal(offsetShanghaiDayKey("2026-03-01", -1), "2026-02-28");
+  assert.equal(offsetShanghaiDayKey("2024-03-01", -1), "2024-02-29");
+  assert.equal(offsetShanghaiDayKey("2026-01-01", -1), "2025-12-31");
+  assert.equal(offsetShanghaiDayKey("2025-12-31", 1), "2026-01-01");
+  assert.throws(() => offsetShanghaiDayKey("2026-02-29", 0), RangeError);
+  assert.throws(() => offsetShanghaiDayKey("2026/01/01", 0), RangeError);
+  assert.throws(() => offsetShanghaiDayKey("2026-01-01", 0.5), RangeError);
+  assert.throws(
+    () => offsetShanghaiDayKey("2026-01-01", Number.MAX_SAFE_INTEGER),
+    RangeError
+  );
+  assert.throws(
+    () => offsetShanghaiDayKey("2026-01-01", Number.MIN_SAFE_INTEGER),
+    RangeError
+  );
+});
+
+test("retention cutoff 默认保留今天和前两天，使用上海自然日边界", () => {
+  assert.equal(
+    getRetentionCutoffDayKey(new Date("2026-01-01T15:59:59Z")),
+    "2025-12-30"
+  );
+  assert.equal(
+    getRetentionCutoffDayKey(new Date("2026-01-01T16:00:00Z")),
+    "2025-12-31"
+  );
+  assert.equal(
+    getRetentionCutoffDayKey(new Date("2024-03-01T04:00:00Z"), 3),
+    "2024-02-28"
+  );
+  assert.throws(
+    () => getRetentionCutoffDayKey(new Date("2026-01-01T00:00:00Z"), 0),
+    RangeError
   );
 });
 
