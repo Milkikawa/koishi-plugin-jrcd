@@ -1,7 +1,10 @@
 import type { Context } from "koishi";
 import type { Config } from "./config";
 import { registerRankingModels } from "./models";
-import { registerPersistentCommands } from "./ranking-commands";
+import {
+  registerPersistentCommands,
+  type PersistentCommandDependencies,
+} from "./ranking-commands";
 import { JrcdRepository } from "./repository";
 
 export const RANKING_CLEANUP_INTERVAL = 6 * 60 * 60 * 1000;
@@ -29,9 +32,13 @@ export function scheduleRankingCleanup(
   ctx.setInterval(cleanup, RANKING_CLEANUP_INTERVAL);
 }
 
-export function registerRankingPlugin(ctx: Context, config: Config): void {
+export function registerRankingPlugin(
+  ctx: Context,
+  config: Config,
+  dependencies: PersistentCommandDependencies = {}
+): void {
   registerRankingModels(ctx);
   const repository = new JrcdRepository(ctx.database);
-  registerPersistentCommands(ctx, config, repository);
+  registerPersistentCommands(ctx, config, repository, dependencies);
   scheduleRankingCleanup(ctx, config, repository);
 }

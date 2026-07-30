@@ -46,13 +46,25 @@ export interface MatchupCandidate extends MatchupKey {
 
 type JrcdDatabase = Pick<
   Context["database"],
-  "get" | "create" | "set" | "remove"
+  "get" | "create" | "set" | "remove" | "transact"
 >;
 
 export class JrcdRepository {
-  private readonly matchupQueues = new Map<string, Promise<void>>();
+  constructor(
+    private readonly database: JrcdDatabase,
+    private readonly transactional = false
+  ) {}
 
-  constructor(private readonly database: JrcdDatabase) {}
+  withTransaction<T>(
+    callback: (repository: JrcdRepository) => Promise<T>
+  ): Promise<T> {
+    if (this.transactional) {
+      throw new Error("nested transactions are not supported");
+    }
+    return this.database.transact((database) =>
+      callback(new JrcdRepository(database, true))
+    ) as Promise<T>;
+  }
 
   async getOrCreateDailyResult(
     candidate: DailyResultCandidate
@@ -128,31 +140,23 @@ export class JrcdRepository {
       throw new RangeError("winnerUserId 必须是配对双方之一");
     }
 
-    return this.withMatchupLock(normalizedKey, async () => {
-      const existing = await this.getOne(MATCHUP_TABLE, normalizedKey);
-      if (
-        !existing ||
-        existing.winnerUserId !== null ||
-        existing.resolutionType !== null
-      ) {
-        return existing;
-      }
-
-      await this.database.set(
-        MATCHUP_TABLE,
-        {
-          ...normalizedKey,
-          winnerUserId: null,
-          resolutionType: null,
-        },
-        {
-          winnerUserId,
-          resolutionType: "bayonet",
-          resolvedAt,
-        }
+    if (this.transactional) {
+      return this.resolveBayonetInDatabase(
+        this.database,
+        normalizedKey,
+        winnerUserId,
+        resolvedAt
       );
-      return this.getOne(MATCHUP_TABLE, normalizedKey);
+    }
+    await this.database.transact(async (database) => {
+      await this.resolveBayonetInDatabase(
+        database,
+        normalizedKey,
+        winnerUserId,
+        resolvedAt
+      );
     });
+    return this.getOne(MATCHUP_TABLE, normalizedKey);
   }
 
   getDailyResults(
@@ -160,6 +164,28 @@ export class JrcdRepository {
     dayKey: string
   ): Promise<JrcdDailyResult[]> {
     return this.database.get(DAILY_RESULT_TABLE, { platform, dayKey });
+  }
+
+  async getDailyResultsByUserIds(
+    platform: string,
+    dayKey: string,
+    userIds: string[]
+  ): Promise<JrcdDailyResult[]> {
+    const uniqueUserIds = [...new Set(userIds)];
+    if (!uniqueUserIds.length) return [];
+
+    const results: JrcdDailyResult[] = [];
+    for (let index = 0; index < uniqueUserIds.length; index += 500) {
+      const chunk = uniqueUserIds.slice(index, index + 500);
+      results.push(
+        ...(await this.database.get(DAILY_RESULT_TABLE, {
+          platform,
+          dayKey,
+          userId: { $in: chunk },
+        }))
+      );
+    }
+    return results;
   }
 
   getGroupDailyParticipants(
@@ -209,45 +235,40 @@ export class JrcdRepository {
     };
   }
 
-  private async withMatchupLock<T>(
+  private async resolveBayonetInDatabase(
+    database: JrcdDatabase,
     key: ReturnType<JrcdRepository["normalizeMatchupKey"]>,
-    action: () => Promise<T>
-  ): Promise<T> {
-    const lockKey = JSON.stringify([
-      key.platform,
-      key.scopeId,
-      key.dayKey,
-      key.userLowId,
-      key.userHighId,
-    ]);
-    const previous = this.matchupQueues.get(lockKey) ?? Promise.resolve();
-    let release!: () => void;
-    const current = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = previous.then(() => current);
-    this.matchupQueues.set(lockKey, tail);
-
-    await previous;
-    try {
-      // Minato SQLite 的 set 不是原子 CAS；此锁只保证当前单进程、同一 repository
-      // 实例内的读改写串行化。多进程/多实例协调留待后续基础设施处理。
-      return await action();
-    } finally {
-      release();
-      if (this.matchupQueues.get(lockKey) === tail) {
-        this.matchupQueues.delete(lockKey);
-      }
-    }
+    winnerUserId: string,
+    resolvedAt: Date
+  ): Promise<JrcdGroupDailyMatchup | undefined> {
+    await database.set(
+      MATCHUP_TABLE,
+      { ...key, winnerUserId: null, resolutionType: null },
+      { winnerUserId, resolutionType: "bayonet", resolvedAt }
+    );
+    return this.getOneFromDatabase(database, MATCHUP_TABLE, key);
   }
 
-  private async getOne<
+  private getOne<
     T extends
       | typeof DAILY_RESULT_TABLE
       | typeof PARTICIPATION_TABLE
       | typeof MATCHUP_TABLE
   >(table: T, query: Parameters<JrcdDatabase["get"]>[1]) {
-    const records = await this.database.get(table, query as never);
+    return this.getOneFromDatabase(this.database, table, query);
+  }
+
+  private async getOneFromDatabase<
+    T extends
+      | typeof DAILY_RESULT_TABLE
+      | typeof PARTICIPATION_TABLE
+      | typeof MATCHUP_TABLE
+  >(
+    database: JrcdDatabase,
+    table: T,
+    query: Parameters<JrcdDatabase["get"]>[1]
+  ) {
+    const records = await database.get(table, query as never);
     return records[0];
   }
 
@@ -264,9 +285,13 @@ export class JrcdRepository {
     try {
       return await this.database.create(table, record as never);
     } catch (error) {
-      // SQLite 驱动可能直接抛出原始 UNIQUE 错误；以权威重读区分竞争冲突和真实失败。
-      const existing = await this.getOne(table, key);
-      if (existing) return existing;
+      // 驱动可能直接抛出原始唯一键错误；仅在权威记录确实存在时将其视为竞争冲突。
+      try {
+        const existing = await this.getOne(table, key);
+        if (existing) return existing;
+      } catch {
+        // 重读失败不能掩盖触发降级路径的原始 create 错误。
+      }
       throw error;
     }
   }

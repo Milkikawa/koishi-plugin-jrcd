@@ -1,4 +1,4 @@
-import type { Session } from "koishi";
+import { Universal, type Session } from "koishi";
 
 export interface UserIdentity {
   platform: string;
@@ -29,7 +29,16 @@ export function parseUserArgument(target: unknown): UserIdentity | undefined {
 }
 
 export function getGroupScopeId(session: Session): string | undefined {
-  if (session.isDirect) return;
+  const channelType = session.event?.channel?.type;
+  if (
+    session.isDirect === true ||
+    channelType === Universal.Channel.Type.DIRECT
+  ) {
+    return;
+  }
+
+  const isGroup = Boolean(session.guildId) || channelType !== undefined;
+  if (!isGroup) return;
   return session.guildId ?? session.channelId;
 }
 

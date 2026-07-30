@@ -37,6 +37,9 @@ import {
 } from "./ranking";
 
 export interface PersistentCommandRepository {
+  withTransaction<T>(
+    callback: (repository: PersistentCommandRepository) => Promise<T>
+  ): Promise<T>;
   getOrCreateDailyResult(
     candidate: DailyResultCandidate
   ): Promise<JrcdDailyResult>;
@@ -52,6 +55,11 @@ export interface PersistentCommandRepository {
     resolvedAt?: Date
   ): Promise<JrcdGroupDailyMatchup | undefined>;
   getDailyResults(platform: string, dayKey: string): Promise<JrcdDailyResult[]>;
+  getDailyResultsByUserIds(
+    platform: string,
+    dayKey: string,
+    userIds: string[]
+  ): Promise<JrcdDailyResult[]>;
   getGroupDailyParticipants(
     platform: string,
     scopeId: string,
@@ -115,18 +123,18 @@ function formatRanking<T extends RankedEntry>(
   entries: T[],
   limit: number,
   callerUserId: string,
-  valueOf: (entry: T) => string
+  valueOf: (entry: T) => string,
+  footer?: string
 ): Fragment {
   const { top, caller } = selectRankingEntries(entries, limit, callerUserId);
-  const lines: Fragment[] = [[title, "\n"]];
-  top.forEach((entry, index) => {
+  const lines: Fragment[] = [[title]];
+  for (const entry of top) {
     lines.push([
       `${entry.rank}. `,
       h.at(entry.userId),
       ` ${valueOf(entry)}${entry.userId === callerUserId ? " ⭐" : ""}`,
-      index === top.length - 1 && !caller ? "" : "\n",
     ]);
-  });
+  }
   if (caller) {
     lines.push([
       `${caller.rank}. `,
@@ -134,14 +142,25 @@ function formatRanking<T extends RankedEntry>(
       ` ${valueOf(caller)} ⭐`,
     ]);
   }
-  return lines.flat() as Fragment;
+  if (footer) lines.push([footer]);
+  return lines.flatMap((line, index) => {
+    const parts = line as unknown as unknown[];
+    return index === lines.length - 1 ? parts : [...parts, "\n"];
+  }) as Fragment;
+}
+
+export interface PersistentCommandDependencies {
+  now?: () => Date;
 }
 
 export function registerPersistentCommands(
   ctx: Context,
   config: Config,
-  repository: PersistentCommandRepository
+  repository: PersistentCommandRepository,
+  dependencies: PersistentCommandDependencies = {}
 ): void {
+  const now = dependencies.now ?? (() => new Date());
+
   ctx
     .command("jrcd", "查看今天的牛牛长度")
     .alias("今日长度")
@@ -150,23 +169,28 @@ export function registerPersistentCommands(
       if (!session.platform) return "无法获取当前平台信息。";
       if (!session.userId) return "无法获取你的用户信息。";
 
-      const now = new Date();
+      const currentTime = now();
       const current = createUserIdentity(session.platform, session.userId);
-      const saved = await repository.getOrCreateDailyResult(
-        createCandidate(config, current, now)
-      );
       const scopeId = getGroupScopeId(session);
-      if (scopeId) {
-        await repository.ensureParticipation(
-          {
-            platform: current.platform,
-            scopeId,
-            dayKey: saved.dayKey,
-            userId: current.userId,
-          },
-          now
-        );
-      }
+      const saved = scopeId
+        ? await repository.withTransaction(async (transaction) => {
+            const result = await transaction.getOrCreateDailyResult(
+              createCandidate(config, current, currentTime)
+            );
+            await transaction.ensureParticipation(
+              {
+                platform: current.platform,
+                scopeId,
+                dayKey: result.dayKey,
+                userId: current.userId,
+              },
+              currentTime
+            );
+            return result;
+          })
+        : await repository.getOrCreateDailyResult(
+            createCandidate(config, current, currentTime)
+          );
       return [
         h.at(current.userId),
         formatDailyResult(toDailyResult(saved), config),
@@ -189,55 +213,63 @@ export function registerPersistentCommands(
       }
       if (parsedTarget.userId === session.userId) return "不能和自己比较。";
 
-      const now = new Date();
+      const currentTime = now();
       const current = createUserIdentity(session.platform, session.userId);
-      const [currentSaved, targetSaved] = await Promise.all([
-        repository.getOrCreateDailyResult(
-          createCandidate(config, current, now)
-        ),
-        repository.getOrCreateDailyResult(
-          createCandidate(config, parsedTarget, now)
-        ),
-      ]);
       const scopeId = getGroupScopeId(session);
-      if (scopeId) {
-        await Promise.all([
-          repository.ensureParticipation(
-            {
-              platform: current.platform,
-              scopeId,
-              dayKey: currentSaved.dayKey,
-              userId: current.userId,
-            },
-            now
+      const operation = async (transaction: PersistentCommandRepository) => {
+        const [currentSaved, targetSaved] = await Promise.all([
+          transaction.getOrCreateDailyResult(
+            createCandidate(config, current, currentTime)
           ),
-          repository.ensureParticipation(
-            {
-              platform: parsedTarget.platform,
-              scopeId,
-              dayKey: targetSaved.dayKey,
-              userId: parsedTarget.userId,
-            },
-            now
+          transaction.getOrCreateDailyResult(
+            createCandidate(config, parsedTarget, currentTime)
           ),
         ]);
-        await repository.ensureMatchup({
-          platform: current.platform,
-          scopeId,
-          dayKey: currentSaved.dayKey,
-          userAId: current.userId,
-          userBId: parsedTarget.userId,
-          userALength: currentSaved.length,
-          userBLength: targetSaved.length,
-          firstComparedAt: now,
-        });
-      }
+        if (scopeId) {
+          await Promise.all([
+            transaction.ensureParticipation(
+              {
+                platform: current.platform,
+                scopeId,
+                dayKey: currentSaved.dayKey,
+                userId: current.userId,
+              },
+              currentTime
+            ),
+            transaction.ensureParticipation(
+              {
+                platform: parsedTarget.platform,
+                scopeId,
+                dayKey: targetSaved.dayKey,
+                userId: parsedTarget.userId,
+              },
+              currentTime
+            ),
+          ]);
+          await transaction.ensureMatchup({
+            platform: current.platform,
+            scopeId,
+            dayKey: currentSaved.dayKey,
+            userAId: current.userId,
+            userBId: parsedTarget.userId,
+            userALength: currentSaved.length,
+            userBLength: targetSaved.length,
+            firstComparedAt: currentTime,
+          });
+        }
+        return [currentSaved, targetSaved] as const;
+      };
+      const [currentSaved, targetSaved] = scopeId
+        ? await repository.withTransaction(operation)
+        : await operation(repository);
 
       const comparison = compareDailyResults(
         toDailyResult(currentSaved),
         toDailyResult(targetSaved)
       );
-      return formatComparisonReply(current, parsedTarget, comparison, config);
+      return formatComparisonReply(current, parsedTarget, comparison, config, {
+        canUseBayonet: Boolean(scopeId),
+      });
     });
 
   ctx
@@ -259,11 +291,11 @@ export function registerPersistentCommands(
       const scopeId = getGroupScopeId(session);
       if (!scopeId) return "拼刺刀只能在群聊中使用。";
 
-      const now = new Date();
+      const currentTime = now();
       const key: MatchupKey = {
         platform: session.platform,
         scopeId,
-        dayKey: getShanghaiDayKey(now),
+        dayKey: getShanghaiDayKey(currentTime),
         userAId: session.userId,
         userBId: parsedTarget.userId,
       };
@@ -275,6 +307,27 @@ export function registerPersistentCommands(
           existing.resolutionType
         );
       }
+      if (existing.resolutionType !== null || existing.resolvedAt !== null) {
+        return "这场比较不是有效的等长待决记录，不能拼刺刀。";
+      }
+
+      const dailyResults = await repository.getDailyResultsByUserIds(
+        session.platform,
+        key.dayKey,
+        [session.userId, parsedTarget.userId]
+      );
+      const lengths = new Map(
+        dailyResults.map((result) => [result.userId, result.length])
+      );
+      const currentLength = lengths.get(session.userId);
+      const targetLength = lengths.get(parsedTarget.userId);
+      if (
+        currentLength === undefined ||
+        targetLength === undefined ||
+        currentLength !== targetLength
+      ) {
+        return "这场比较不是有效的等长待决记录，不能拼刺刀。";
+      }
 
       const [userLowId, userHighId] = normalizeUserPair(
         session.userId,
@@ -284,7 +337,7 @@ export function registerPersistentCommands(
         version: 1,
         purpose: "bayonet",
         seed: config.seed,
-        time: now.toISOString(),
+        time: currentTime.toISOString(),
         platform: session.platform,
         userLowId,
         userHighId,
@@ -294,7 +347,7 @@ export function registerPersistentCommands(
       const authoritative = await repository.resolveBayonetMatchup(
         key,
         candidateWinner,
-        now
+        currentTime
       );
       if (!authoritative?.winnerUserId) {
         return "拼刺刀决胜失败，请稍后重试。";
@@ -321,26 +374,29 @@ export function registerPersistentCommands(
         if (!scopeId) return "排行榜只能在群聊中使用。";
         const limit = parseRankingLimit(count, config.rankingDefaultLimit);
         if (!limit) return "排行榜数量必须是 1 到 30 之间的整数。";
-        const dayKey = getShanghaiDayKey(new Date());
-        const [participants, results] = await Promise.all([
-          repository.getGroupDailyParticipants(
-            session.platform,
-            scopeId,
-            dayKey
-          ),
-          repository.getDailyResults(session.platform, dayKey),
-        ]);
+        const dayKey = getShanghaiDayKey(now());
+        const participants = await repository.getGroupDailyParticipants(
+          session.platform,
+          scopeId,
+          dayKey
+        );
+        const results = await repository.getDailyResultsByUserIds(
+          session.platform,
+          dayKey,
+          participants.map((participant) => participant.userId)
+        );
         const entries = buildLengthRanking(participants, results, order);
         if (!entries.length) return "本群今天还没有排行榜数据。";
-        if (!entries.some((entry) => entry.userId === session.userId)) {
-          return "你今天尚未参与。";
-        }
+        const hasCaller = entries.some(
+          (entry) => entry.userId === session.userId
+        );
         return formatRanking<LengthRankingEntry>(
           title,
           entries,
           limit,
           session.userId,
-          (entry) => `${entry.length}cm`
+          (entry) => `${entry.length}cm`,
+          hasCaller ? undefined : "你今天尚未参与。"
         );
       });
   };
@@ -368,22 +424,23 @@ export function registerPersistentCommands(
       if (!scopeId) return "排行榜只能在群聊中使用。";
       const limit = parseRankingLimit(count, config.rankingDefaultLimit);
       if (!limit) return "排行榜数量必须是 1 到 30 之间的整数。";
-      const dayKey = getShanghaiDayKey(new Date());
+      const dayKey = getShanghaiDayKey(now());
       const [participants, matchups] = await Promise.all([
         repository.getGroupDailyParticipants(session.platform, scopeId, dayKey),
         repository.getGroupDailyMatchups(session.platform, scopeId, dayKey),
       ]);
       const entries = buildFencerRanking(participants, matchups);
       if (!entries.length) return "本群今天还没有击剑胜者。";
-      if (!entries.some((entry) => entry.userId === session.userId)) {
-        return "你今天尚未击败其他用户。";
-      }
+      const hasCaller = entries.some(
+        (entry) => entry.userId === session.userId
+      );
       return formatRanking<FencerRankingEntry>(
         "本群今日击剑王榜",
         entries,
         limit,
         session.userId,
-        (entry) => `${entry.wins} 胜`
+        (entry) => `${entry.wins} 胜`,
+        hasCaller ? undefined : "你今天尚未击败其他用户。"
       );
     });
 }

@@ -20,6 +20,9 @@ function matches(record: any, query: any): boolean {
     if (expected && typeof expected === "object" && "$lt" in expected) {
       return record[field] < expected.$lt;
     }
+    if (expected && typeof expected === "object" && "$in" in expected) {
+      return expected.$in.includes(record[field]);
+    }
     return record[field] === expected;
   });
 }
@@ -27,11 +30,14 @@ function matches(record: any, query: any): boolean {
 class FakeDatabase {
   rows = new Map<string, any[]>();
   calls: Array<{ action: string; table: string; query?: any }> = [];
+  private transactionQueue = Promise.resolve();
   beforeCreate?: (table: string, record: any) => void | Promise<void>;
+  beforeGet?: (table: string, query: any) => void | Promise<void>;
   beforeSet?: (table: string, query: any) => void | Promise<void>;
 
   async get(table: string, query: any) {
     this.calls.push({ action: "get", table, query });
+    await this.beforeGet?.(table, query);
     return (this.rows.get(table) ?? []).filter((record) =>
       matches(record, query)
     );
@@ -69,6 +75,29 @@ class FakeDatabase {
     const kept = rows.filter((record) => !matches(record, query));
     this.rows.set(table, kept);
     return { removed: rows.length - kept.length };
+  }
+
+  async transact<T>(callback: (database: this) => Promise<T>): Promise<T> {
+    const previous = this.transactionQueue;
+    let release!: () => void;
+    this.transactionQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    const snapshot = new Map(
+      [...this.rows].map(([table, rows]) => [
+        table,
+        rows.map((record) => ({ ...record })),
+      ])
+    );
+    try {
+      return await callback(this);
+    } catch (error) {
+      this.rows = snapshot;
+      throw error;
+    } finally {
+      release();
+    }
   }
 
   seed(table: string, ...records: any[]) {
@@ -188,7 +217,7 @@ test("并发 getOrCreateDailyResult 仅首个创建成功且冲突调用重读�
   );
 });
 
-test("非 duplicate-entry 错误原样传播", async () => {
+test("非 duplicate-entry 错误原样传播且权威重读失败不掩盖 create 错误", async () => {
   const database = new FakeDatabase();
   const repository = new JrcdRepository(database as any);
   const failure = new Error("driver unavailable");
@@ -200,6 +229,19 @@ test("非 duplicate-entry 错误原样传播", async () => {
     repository.ensureParticipation(
       { ...dailyKey, scopeId: "group" },
       new Date("2026-07-29T01:00:00Z")
+    ),
+    (error) => error === failure
+  );
+
+  let getCalls = 0;
+  database.beforeGet = () => {
+    getCalls++;
+    if (getCalls === 2) throw new Error("read unavailable");
+  };
+  await assert.rejects(
+    repository.ensureParticipation(
+      { ...dailyKey, scopeId: "another-group" },
+      new Date("2026-07-29T02:00:00Z")
     ),
     (error) => error === failure
   );
@@ -331,9 +373,10 @@ test("getMatchup 对 A-B/B-A 使用同一规范化查询，repository 边界拒�
   );
 });
 
-test("resolveBayonetMatchup 同实例并发决胜仅首次候选生效", async () => {
+test("resolveBayonetMatchup 跨 repository 并发决胜仅首次候选生效", async () => {
   const database = new FakeDatabase();
   const repository = new JrcdRepository(database as any);
+  const secondRepository = new JrcdRepository(database as any);
   await repository.ensureMatchup({
     ...matchupKey,
     userALength: 10,
@@ -344,7 +387,7 @@ test("resolveBayonetMatchup 同实例并发决胜仅首次候选生效", async (
   const resolvedAtB = new Date("2026-07-29T06:00:00Z");
   const [resolvedA, resolvedB] = await Promise.all([
     repository.resolveBayonetMatchup(matchupKey, "a", resolvedAtA),
-    repository.resolveBayonetMatchup(matchupKey, "b", resolvedAtB),
+    secondRepository.resolveBayonetMatchup(matchupKey, "b", resolvedAtB),
   ]);
 
   assert.deepEqual(resolvedB, resolvedA);
@@ -353,9 +396,11 @@ test("resolveBayonetMatchup 同实例并发决胜仅首次候选生效", async (
   assert.equal(resolvedA.resolutionType, "bayonet");
   assert.equal(resolvedA.resolvedAt, resolvedAtA);
   const sets = database.calls.filter((call) => call.action === "set");
-  assert.equal(sets.length, 1);
+  assert.equal(sets.length, 2);
   assert.equal(sets[0].query.winnerUserId, null);
   assert.equal(sets[0].query.resolutionType, null);
+  assert.equal(sets[1].query.winnerUserId, null);
+  assert.equal(sets[1].query.resolutionType, null);
   assert.equal(database.rows.get(MATCHUP_TABLE)?.length, 1);
   assert.equal(database.calls.at(-1)?.action, "get");
 
@@ -363,6 +408,38 @@ test("resolveBayonetMatchup 同实例并发决胜仅首次候选生效", async (
     repository.resolveBayonetMatchup(matchupKey, "outsider"),
     RangeError
   );
+});
+
+test("getDailyResultsByUserIds 去重、空数组并按 500 分批查询", async () => {
+  const database = new FakeDatabase();
+  const repository = new JrcdRepository(database as any);
+  database.seed(
+    DAILY_RESULT_TABLE,
+    ...Array.from({ length: 501 }, (_, index) => ({
+      platform: "mock",
+      dayKey: "2026-07-29",
+      userId: `u${index}`,
+      length: index,
+      style: "male",
+    }))
+  );
+
+  assert.deepEqual(
+    await repository.getDailyResultsByUserIds("mock", "2026-07-29", []),
+    []
+  );
+  const results = await repository.getDailyResultsByUserIds(
+    "mock",
+    "2026-07-29",
+    [...Array.from({ length: 501 }, (_, index) => `u${index}`), "u0"]
+  );
+  assert.equal(results.length, 501);
+  const inQueries = database.calls.filter(
+    (call) => call.action === "get" && call.query?.userId?.$in
+  );
+  assert.equal(inQueries.length, 2);
+  assert.equal(inQueries[0].query.userId.$in.length, 500);
+  assert.equal(inQueries[1].query.userId.$in.length, 1);
 });
 
 test("原始群日查询接口按作用域返回 participants/results/matchups", async () => {
@@ -392,6 +469,24 @@ test("原始群日查询接口按作用域返回 participants/results/matchups",
       .length,
     1
   );
+});
+
+test("withTransaction 回调失败时回滚且事务 repository 禁止嵌套事务", async () => {
+  const database = new FakeDatabase();
+  const repository = new JrcdRepository(database as any);
+  await assert.rejects(
+    repository.withTransaction(async (transaction) => {
+      await transaction.getOrCreateDailyResult({
+        ...dailyKey,
+        length: 10,
+        style: "male",
+      });
+      assert.throws(() => transaction.withTransaction(async () => undefined));
+      throw new Error("rollback");
+    }),
+    /rollback/
+  );
+  assert.equal(database.rows.get(DAILY_RESULT_TABLE)?.length ?? 0, 0);
 });
 
 test("cleanupExpiredData 保留 cutoff 边界并按 matchup→participation→daily 删除", async () => {
