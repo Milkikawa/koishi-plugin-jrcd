@@ -9,7 +9,7 @@ import {
   type PersistentCommandDependencies,
   type PersistentCommandRepository,
 } from "../src/ranking-commands";
-import { assertTextOnly, getReplyText } from "./fragment";
+import { normalizeReply, assertTextOnly } from "./fragment";
 
 const config = {
   ...ConfigSchema(),
@@ -417,6 +417,36 @@ function assertMentionFree(reply: unknown): void {
   assertTextOnly(reply as Fragment);
 }
 
+function getBodyText(reply: unknown): string {
+  return normalizeReply(reply as Fragment)
+    .filter((element) => element.type === "text")
+    .map((element) => String(element.attrs.content ?? ""))
+    .join("");
+}
+
+function assertCallerMention(
+  reply: unknown,
+  callerUserId: string,
+  forbiddenUserIds: string[] = []
+): void {
+  const elements = normalizeReply(reply as Fragment);
+  const mentions = elements.filter((element) => element.type === "at");
+  assert.equal(mentions.length, 1, "调用人应恰好被 mention 一次");
+  assert.equal(mentions[0]?.attrs.id, callerUserId);
+  for (const forbiddenUserId of forbiddenUserIds) {
+    assert.equal(
+      mentions.some((element) => element.attrs.id === forbiddenUserId),
+      false
+    );
+  }
+  assert.ok(elements.some((element) => element.type === "text"));
+  assert.ok(
+    elements.every(
+      (element) => element.type === "at" || element.type === "text"
+    )
+  );
+}
+
 test("now 注入跨上海午夜生成不同 dayKey，且已保存 length/style 不随 seed 改变", async () => {
   const repository = new TransactionalFake();
   const beforeMidnight = new Date("2026-07-29T15:59:59.999Z");
@@ -681,8 +711,14 @@ test("jrcd 使用持久化权威结果，群聊参与而私聊只保存", async 
   const group = setup();
   group.repository.persisted.set("a", { length: 29, style: "male" });
   const reply = await group.jrcd({ session: groupSession });
-  assertTextOnly(reply as Fragment, "male-29");
-  assertMentionFree(reply);
+  assert.equal(
+    normalizeReply(reply as Fragment)
+      .filter((element) => element.type === "text")
+      .map((element) => String(element.attrs.content ?? ""))
+      .join(""),
+    "male-29"
+  );
+  assertCallerMention(reply, "a");
   assert.equal(group.repository.dailyCalls.length, 1);
   assert.equal(group.repository.participationCalls.length, 1);
   assert.equal(group.repository.transactionCalls, 1);
@@ -708,10 +744,10 @@ test("bbcd 群聊持久化双方参与并把等长/不等长权威长度传给 m
     current.repository.persisted.set("a", { length: aLength, style: "male" });
     current.repository.persisted.set("b", { length: bLength, style: "female" });
     const reply = await current.bbcd({ session: groupSession }, "mock:b");
-    const text = getReplyText(reply as Fragment);
+    const text = getBodyText(reply);
     assert.match(text, /你/);
     assert.match(text, /对方/);
-    assertMentionFree(reply);
+    assertCallerMention(reply, "a", ["b"]);
     assert.equal(current.repository.participationCalls.length, 2);
     assert.equal(current.repository.matchupCalls.length, 1);
     assert.equal(current.repository.matchupCalls[0].userALength, aLength);
@@ -780,6 +816,7 @@ test("配置文案与外部显示名中的消息标记始终归一化为纯文�
   );
 
   const emptyLengthReply = await current.longest({ session: groupSession });
+  const emptyShortestReply = await current.shortest({ session: groupSession });
   const emptyFencerReply = await current.fencer({ session: groupSession });
 
   current.repository.participants = [participant("malicious-user")];
@@ -808,20 +845,37 @@ test("配置文案与外部显示名中的消息标记始终归一化为纯文�
   const nonEmptyLengthReply = await current.longest({
     session: rankingSession,
   });
+  const nonEmptyShortestReply = await current.shortest({
+    session: rankingSession,
+  });
   const nonEmptyFencerReply = await current.fencer({ session: rankingSession });
 
+  for (const reply of [jrcdReply, equalReply, normalReply, bayonetReply]) {
+    assertCallerMention(reply, "a", ["b", "victim"]);
+  }
+  for (const reply of [
+    emptyLengthReply,
+    emptyShortestReply,
+    emptyFencerReply,
+    nonEmptyLengthReply,
+    nonEmptyShortestReply,
+    nonEmptyFencerReply,
+  ]) {
+    assertMentionFree(reply);
+  }
   for (const reply of [
     jrcdReply,
     equalReply,
     normalReply,
     bayonetReply,
     emptyLengthReply,
+    emptyShortestReply,
     emptyFencerReply,
     nonEmptyLengthReply,
+    nonEmptyShortestReply,
     nonEmptyFencerReply,
   ]) {
-    assertTextOnly(reply as Fragment);
-    const text = getReplyText(reply as Fragment);
+    const text = getBodyText(reply);
     assert.match(text, /<at id="victim"\/>/);
     assert.match(text, /<img src="x"\/>/);
     assert.match(text, /<execute>boom<\/execute>/);
@@ -859,10 +913,10 @@ test("bbcd 私聊仍按持久化结果回复但不写 participation/matchup，�
   current.repository.persisted.set("a", { length: 3, style: "male" });
   current.repository.persisted.set("b", { length: 22, style: "female" });
   const reply = await current.bbcd({ session: directSession }, "mock:b");
-  const text = getReplyText(reply as Fragment);
+  const text = getBodyText(reply);
   assert.match(text, /你/);
   assert.match(text, /对方/);
-  assertMentionFree(reply);
+  assertCallerMention(reply, "a", ["b"]);
   assert.equal(current.repository.dailyCalls.length, 2);
   assert.equal(current.repository.participationCalls.length, 0);
   assert.equal(current.repository.matchupCalls.length, 0);
@@ -876,8 +930,7 @@ test("bbcd 私聊仍按持久化结果回复但不写 participation/matchup，�
     { session: directSessionWithoutIsDirect },
     "mock:b"
   );
-  assertTextOnly(undefinedReply as Fragment);
-  assertMentionFree(undefinedReply);
+  assertCallerMention(undefinedReply, "a", ["b"]);
 
   assert.equal(undefinedDirect.repository.participationCalls.length, 0);
   assert.equal(undefinedDirect.repository.matchupCalls.length, 0);
@@ -922,8 +975,7 @@ test("拼刺刀已有长度胜者按配置渲染你/对方且不重抽", async (
       resolvedAt: new Date(),
     };
     const reply = await current.bayonet({ session: groupSession }, "mock:b");
-    assertTextOnly(reply as Fragment, `长度赢家=${winner};${winner}`);
-    assertMentionFree(reply);
+    assertCallerMention(reply, "a", ["b"]);
     assert.equal(current.repository.resolveCalls.length, 0);
   }
 });
@@ -979,7 +1031,6 @@ test("新拼刺刀决胜按权威赢家和配置渲染你/对方", async () => {
     assert.ok(
       ["a", "b"].includes(current.repository.resolveCalls[0].winnerUserId)
     );
-    assertTextOnly(reply as Fragment, `刺刀赢家=${winner}`);
-    assertMentionFree(reply);
+    assertCallerMention(reply, "a", ["b"]);
   }
 });

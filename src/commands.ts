@@ -8,7 +8,7 @@ import {
 } from "./comparison";
 import { createDailyResult, formatDailyResult } from "./daily";
 import { createUserIdentity, parseUserArgument } from "./identity";
-import { textFragment } from "./messages";
+import { mentionTextFragment } from "./messages";
 
 export { parseUserArgument } from "./identity";
 export type { UserIdentity } from "./identity";
@@ -16,16 +16,18 @@ export type { UserIdentity } from "./identity";
 export function formatComparisonReply(
   comparison: ComparisonResult,
   config: Config,
+  callerUserId: string,
   options: { canUseBayonet?: boolean } = {}
 ): Fragment {
   const message = selectComparisonMessage(comparison, config, options);
 
   if (comparison.relation === "equal") {
-    return textFragment(`你和对方一样长。${message}`);
+    return mentionTextFragment(callerUserId, `你和对方一样长。${message}`);
   }
 
   const relationText = comparison.relation === "longer" ? "长" : "短";
-  return textFragment(
+  return mentionTextFragment(
+    callerUserId,
     `你的牛~牛长度比对方${relationText}${comparison.difference}cm。${message}`
   );
 }
@@ -40,7 +42,10 @@ export function registerInstantCommands(ctx: Context, config: Config): void {
 
       const current = createUserIdentity(session.platform, session.userId);
       const result = createDailyResult(config.seed, current.userKey);
-      return textFragment(formatDailyResult(result, config));
+      return mentionTextFragment(
+        session.userId,
+        formatDailyResult(result, config)
+      );
     });
 
   const bbcdCommand = ctx
@@ -71,7 +76,7 @@ export function registerInstantCommands(ctx: Context, config: Config): void {
         now
       );
       const comparison = compareDailyResults(currentResult, targetResult);
-      return formatComparisonReply(comparison, config);
+      return formatComparisonReply(comparison, config, session.userId);
     });
 
   registerCommandAliases({ jrcd: jrcdCommand, bbcd: bbcdCommand }, config);

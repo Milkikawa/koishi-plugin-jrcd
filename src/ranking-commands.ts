@@ -17,7 +17,7 @@ import {
   parseUserArgument,
   type UserIdentity,
 } from "./identity";
-import { textFragment } from "./messages";
+import { mentionTextFragment, textFragment } from "./messages";
 import type {
   JrcdDailyResult,
   JrcdGroupDailyMatchup,
@@ -101,7 +101,7 @@ function createCandidate(
 
 function formatWinnerReply(
   winnerUserId: string,
-  currentUserId: string,
+  callerUserId: string,
   resolutionType: string | null,
   config: Config
 ): Fragment {
@@ -109,8 +109,11 @@ function formatWinnerReply(
     resolutionType === "bayonet"
       ? config.bayonetWinnerMessage
       : config.bayonetLengthWinnerMessage;
-  const winner = winnerUserId === currentUserId ? "你" : "对方";
-  return textFragment(template.replaceAll("${winner}", winner));
+  const winner = winnerUserId === callerUserId ? "你" : "对方";
+  return mentionTextFragment(
+    callerUserId,
+    template.replaceAll("${winner}", winner)
+  );
 }
 
 function parseRankingLimit(
@@ -237,7 +240,10 @@ export function registerPersistentCommands(
         : await repository.getOrCreateDailyResult(
             createCandidate(config, current, currentTime)
           );
-      return textFragment(formatDailyResult(toDailyResult(saved), config));
+      return mentionTextFragment(
+        session.userId,
+        formatDailyResult(toDailyResult(saved), config)
+      );
     });
 
   const bbcdCommand = ctx
@@ -309,7 +315,7 @@ export function registerPersistentCommands(
         toDailyResult(currentSaved),
         toDailyResult(targetSaved)
       );
-      return formatComparisonReply(comparison, config, {
+      return formatComparisonReply(comparison, config, session.userId, {
         canUseBayonet: Boolean(scopeId),
       });
     });

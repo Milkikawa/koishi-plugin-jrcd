@@ -86,10 +86,7 @@ export const Config: Schema<Config> = Schema.intersect([
         "排行榜数据保留的上海自然日数量（包含当天），默认 3、最少 2；启动及每 6 小时清理。"
       ),
   })
-    .experimental()
-    .description(
-      "排行榜与持久化（实验性）：请先在真实 OneBot 小群试运行，并在启用前备份数据库。"
-    )
+    .description("排行榜与持久化")
     .collapse(),
   Schema.object({
     jrcdAliases: Schema.array(String)

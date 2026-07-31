@@ -12,7 +12,7 @@ import {
   parseUserArgument,
 } from "../src/identity";
 import { apply } from "../src/index";
-import { assertTextOnly, getReplyText } from "./fragment";
+import { normalizeReply, assertTextOnly } from "./fragment";
 
 const config: Config = {
   ...ConfigSchema(),
@@ -133,6 +133,41 @@ function assertMentionFree(reply: unknown): void {
   assertTextOnly(reply as Fragment);
 }
 
+function getBodyText(reply: unknown): string {
+  return normalizeReply(reply as Fragment)
+    .filter((element) => element.type === "text")
+    .map((element) => String(element.attrs.content ?? ""))
+    .join("");
+}
+
+function assertCallerMention(
+  reply: unknown,
+  callerUserId: string,
+  forbiddenUserIds: string[] = []
+): void {
+  const elements = normalizeReply(reply as Fragment);
+  const mentions = elements.filter((element) => element.type === "at");
+  assert.equal(mentions.length, 1, "调用人应恰好被 mention 一次");
+  assert.equal(mentions[0]?.attrs.id, callerUserId);
+  for (const forbiddenUserId of forbiddenUserIds) {
+    assert.equal(
+      mentions.some((element) => element.attrs.id === forbiddenUserId),
+      false,
+      `不应 mention 目标用户 ${forbiddenUserId}`
+    );
+  }
+  assert.ok(
+    elements.some((element) => element.type === "text"),
+    "回复正文应包含 text 节点"
+  );
+  assert.ok(
+    elements.every(
+      (element) => element.type === "at" || element.type === "text"
+    ),
+    "回复只能包含 mention 和 text 节点"
+  );
+}
+
 test("parseUserArgument 支持普通和含额外冒号的用户标识", () => {
   assert.deepEqual(parseUserArgument("mock:user-name"), {
     platform: "mock",
@@ -242,7 +277,7 @@ test("bbcd action 返回缺目标和跨平台提示", () => {
   assert.equal(action({ session }, "other:target"), "暂不支持跨平台比较。");
 });
 
-test("bbcd action 对群聊和私聊都返回纯文本你/对方，并拒绝自比较", () => {
+test("bbcd action 对群聊和私聊都 mention 调用人且拒绝自比较", () => {
   const context = createRegisteredContext();
   const action = context.commands[1]?.action;
   assert.ok(action);
@@ -252,10 +287,10 @@ test("bbcd action 对群聊和私聊都返回纯文本你/对方，并拒绝自�
     { platform: "mock", userId: "current-user", guildId: "group" },
   ]) {
     const result = action({ session }, "mock:target-name");
-    const text = getReplyText(result as Fragment);
+    const text = getBodyText(result);
     assert.match(text, /你/);
     assert.match(text, /对方/);
-    assertMentionFree(result);
+    assertCallerMention(result, session.userId!, ["target-name"]);
   }
 
   assert.equal(
@@ -267,7 +302,7 @@ test("bbcd action 对群聊和私聊都返回纯文本你/对方，并拒绝自�
   );
 });
 
-test("即时模式等长回复使用配置文案且无 mention", () => {
+test("即时模式等长回复使用配置文案且只 mention 调用人", () => {
   let targetUserId = "target-0";
   const currentResult = createDailyResult(config.seed, "mock:current-user");
   for (let index = 0; index < 1000; index++) {
@@ -288,10 +323,10 @@ test("即时模式等长回复使用配置文案且无 mention", () => {
     { session: { platform: "mock", userId: "current-user" } },
     `mock:${targetUserId}`
   );
-  const text = getReplyText(reply as Fragment);
+  const text = getBodyText(reply);
   assert.match(text, /即时等长自定义/);
   assert.match(text, /你和对方一样长/);
-  assertMentionFree(reply);
+  assertCallerMention(reply, "current-user", [targetUserId]);
 });
 
 test("即时命令支持自定义多别名和空数组", () => {
@@ -304,15 +339,14 @@ test("即时命令支持自定义多别名和空数组", () => {
   assert.deepEqual(custom.commands[1].aliases, []);
 });
 
-test("即时 jrcd 只返回每日正文且无 mention", () => {
+test("即时 jrcd 只返回每日正文并 mention 调用人", () => {
   const context = createRegisteredContext();
   const action = context.commands[0]?.action;
   assert.ok(action);
   const reply = action({
     session: { platform: "mock", userId: "current-user" },
   });
-  assert.doesNotMatch(getReplyText(reply as Fragment), /current-user/);
-  assertMentionFree(reply);
+  assertCallerMention(reply, "current-user");
 });
 
 test("即时 jrcd 与 bbcd 将恶意配置元素标记按纯文本输出", () => {
@@ -365,11 +399,14 @@ test("即时 jrcd 与 bbcd 将恶意配置元素标记按纯文本输出", () =>
     bbcd({ session }, `mock:${equalTarget}`),
     bbcd({ session }, `mock:${differentTarget}`),
   ];
+  assertCallerMention(replies[0], "current-user");
+  assertCallerMention(replies[1], "current-user", [equalTarget]);
+  assertCallerMention(replies[2], "current-user", [differentTarget]);
   for (const reply of replies) {
-    assertTextOnly(reply as Fragment);
-    assert.match(getReplyText(reply as Fragment), /<at id="victim"\/>/);
-    assert.match(getReplyText(reply as Fragment), /<img src="x"\/>/);
-    assert.match(getReplyText(reply as Fragment), /<execute>boom<\/execute>/);
+    const text = getBodyText(reply);
+    assert.match(text, /<at id="victim"\/>/);
+    assert.match(text, /<img src="x"\/>/);
+    assert.match(text, /<execute>boom<\/execute>/);
   }
 });
 

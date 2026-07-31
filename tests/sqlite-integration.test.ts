@@ -15,7 +15,7 @@ import {
 import { RANKING_CLEANUP_INTERVAL } from "../src/ranking-plugin";
 import { buildFencerRanking, buildLengthRanking } from "../src/ranking";
 import { JrcdRepository } from "../src/repository";
-import { assertTextOnly, getReplyText } from "./fragment";
+import { assertTextOnly, normalizeReply } from "./fragment";
 
 const platform = "sqlite-integration";
 const scopeId = "group-1";
@@ -637,22 +637,54 @@ test("真实 Koishi 插件生命周期注册并执行六命令，挂载真实清
       "测试种子必须生成不同长度以区分榜单方向"
     );
 
-    const pluginReplies: unknown[] = [];
-    const assertNoAt = (reply: unknown) => {
-      pluginReplies.push(reply);
-      assertTextOnly(reply as Fragment);
+    const successfulBusinessReplies: unknown[] = [];
+    const mentionFreeReplies: unknown[] = [];
+    const assertCallerMention = (
+      reply: unknown,
+      callerUserId: string,
+      forbiddenUserIds: string[] = []
+    ): string => {
+      successfulBusinessReplies.push(reply);
+      const elements = normalizeReply(reply as Fragment);
+      const mentions = elements.filter((element) => element.type === "at");
+      assert.equal(mentions.length, 1, "调用人应恰好被 mention 一次");
+      assert.equal(mentions[0]?.attrs.id, callerUserId);
+      for (const forbiddenUserId of forbiddenUserIds) {
+        assert.equal(
+          mentions.some((element) => element.attrs.id === forbiddenUserId),
+          false,
+          `不应 mention 目标用户 ${forbiddenUserId}`
+        );
+      }
+      assert.ok(
+        elements.every(
+          (element) => element.type === "at" || element.type === "text"
+        ),
+        "成功业务回复只能包含 mention 和 text 节点"
+      );
+      const text = elements
+        .filter((element) => element.type === "text")
+        .map((element) => String(element.attrs.content ?? ""))
+        .join("");
+      assert.ok(text, "成功业务回复应包含正文 text");
+      return text;
+    };
+    const assertMentionFree = (reply: unknown, expectedText?: string) => {
+      mentionFreeReplies.push(reply);
+      assertTextOnly(reply as Fragment, expectedText);
     };
 
     const aliceReply = await action("jrcd")({ session: session("alice") });
-    assertNoAt(aliceReply);
+    assertCallerMention(aliceReply, "alice");
     const comparisonReply = await action("bbcd")(
       { session: session("alice") },
       `${platform}:bob`
     );
-    const comparisonText = getReplyText(comparisonReply as Fragment);
+    const comparisonText = assertCallerMention(comparisonReply, "alice", [
+      "bob",
+    ]);
     assert.match(comparisonText, /你/);
     assert.match(comparisonText, /对方/);
-    assertNoAt(comparisonReply);
 
     const repository = new JrcdRepository(ctx.database);
     const [
@@ -685,8 +717,10 @@ test("真实 Koishi 插件生命周期注册并执行六命令，挂载真实清
       { session: session("alice") },
       `${platform}:bob`
     );
-    assert.match(JSON.stringify(invalidBayonetReply), /不是有效的等长待决记录/);
-    assertNoAt(invalidBayonetReply);
+    assertMentionFree(
+      invalidBayonetReply,
+      "这场比较不是有效的等长待决记录，不能拼刺刀。"
+    );
 
     await ctx.database.set(
       DAILY_RESULT_TABLE,
@@ -702,11 +736,11 @@ test("真实 Koishi 插件生命周期注册并执行六命令，挂载真实清
     )[0];
     assert.ok(matchup.winnerUserId);
     assert.equal(matchup.resolutionType, "bayonet");
-    assertTextOnly(
-      bayonetReply as Fragment,
+    const bayonetText = assertCallerMention(bayonetReply, "alice", ["bob"]);
+    assert.equal(
+      bayonetText,
       `拼刺刀胜者是${matchup.winnerUserId === "alice" ? "你" : "对方"}。`
     );
-    assertNoAt(bayonetReply);
 
     const longestReply = await action("jrcd.rank.longest")(
       { session: session("alice") },
@@ -720,13 +754,23 @@ test("真实 Koishi 插件生命周期注册并执行六命令，挂载真实清
       { session: session(matchup.winnerUserId!) },
       10
     );
-    assert.match(JSON.stringify(longestReply), /本群今日最长榜/);
-    assert.match(JSON.stringify(shortestReply), /本群今日最短榜/);
-    assert.match(JSON.stringify(fencerReply), /本群今日击剑王榜/);
-    assertNoAt(longestReply);
-    assertNoAt(shortestReply);
-    assertNoAt(fencerReply);
-    assert.equal(pluginReplies.length, 7);
+    const longestText = normalizeReply(longestReply as Fragment)
+      .map((element) => String(element.attrs.content ?? ""))
+      .join("");
+    const shortestText = normalizeReply(shortestReply as Fragment)
+      .map((element) => String(element.attrs.content ?? ""))
+      .join("");
+    const fencerText = normalizeReply(fencerReply as Fragment)
+      .map((element) => String(element.attrs.content ?? ""))
+      .join("");
+    assert.match(longestText, /本群今日最长榜/);
+    assert.match(shortestText, /本群今日最短榜/);
+    assert.match(fencerText, /本群今日击剑王榜/);
+    assertMentionFree(longestReply);
+    assertMentionFree(shortestReply);
+    assertMentionFree(fencerReply);
+    assert.equal(successfulBusinessReplies.length, 3);
+    assert.equal(mentionFreeReplies.length, 4);
 
     const [participants, results, matchups] = await Promise.all([
       repository.getGroupDailyParticipants(platform, scopeId, today),

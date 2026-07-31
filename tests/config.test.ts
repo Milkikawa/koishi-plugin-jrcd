@@ -85,7 +85,7 @@ function getSection(title: string) {
   });
 }
 
-test("Config Schema 保留分组、默认折叠并标记实验性排行榜", () => {
+test("Config Schema 保留正式发布分组、默认折叠和配置键归属", () => {
   assert.equal(Config.type, "intersect");
   assert.ok(Config.list);
 
@@ -99,19 +99,17 @@ test("Config Schema 保留分组、默认折叠并标记实验性排行榜", () 
   }
 
   const ranking = getSection("排行榜与持久化");
-  assert.ok(
-    ranking?.meta.badges?.some(
-      (badge) => badge.text === "experimental" && badge.type === "warning"
-    )
-  );
   assert.ok(ranking);
-  const rankingDescription = ranking.meta.description;
   assert.ok(
-    typeof rankingDescription === "string",
-    "排行榜与持久化分组描述必须是字符串"
+    !ranking.meta.badges?.some((badge) => badge.text === "experimental"),
+    "排行榜与持久化分组不应显示 experimental badge"
   );
-  assert.match(rankingDescription, /真实 OneBot 小群试运行/);
-  assert.match(rankingDescription, /启用前备份数据库/);
+  const rankingDescription = ranking.meta.description;
+  assert.equal(rankingDescription, "排行榜与持久化");
+  assert.doesNotMatch(
+    rankingDescription,
+    /experimental|实验性|灰测|真实 OneBot 小群试运行|启用前备份数据库/
+  );
 });
 
 test("Config 默认值完整且保持扁平数据契约", () => {

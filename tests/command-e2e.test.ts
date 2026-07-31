@@ -12,7 +12,7 @@ import {
 } from "../src/models";
 import { registerPersistentCommands } from "../src/ranking-commands";
 import { JrcdRepository } from "../src/repository";
-import { assertTextOnly, getReplyText } from "./fragment";
+import { normalizeReply } from "./fragment";
 
 const fixedNow = new Date("2026-07-29T08:00:00.000Z");
 const dayKey = getShanghaiDayKey(fixedNow);
@@ -94,6 +94,24 @@ async function countRows(
   return (await ctx.database.get(table, {})).length;
 }
 
+function assertCallerMention(
+  reply: unknown,
+  callerUserId: string,
+  targetUserId?: string
+): void {
+  const elements = normalizeReply(reply as never);
+  const mentions = elements.filter((element) => element.type === "at");
+  assert.equal(mentions.length, 1);
+  assert.equal(mentions[0]?.attrs.id, callerUserId);
+  if (targetUserId) {
+    assert.equal(
+      mentions.some((element) => element.attrs.id === targetUserId),
+      false
+    );
+  }
+  assert.ok(elements.some((element) => element.type === "text"));
+}
+
 test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务链", async () => {
   const ctx = new Context();
   ctx.plugin<SQLite.Config>(SQLite, { path: ":memory:" });
@@ -136,6 +154,7 @@ test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务�
     assert.equal(compared.argv.command?.name, "bbcd");
     assert.deepEqual(compared.argv.args, ["test:b"]);
     assert.match(JSON.stringify(compared.reply), /拼刺刀/);
+    assertCallerMention(compared.reply, "a", "b");
 
     const pending = await repository.getMatchup({
       platform: "test",
@@ -167,11 +186,17 @@ test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务�
     assert.equal(secondBayonet.argv.command?.name, "jrcd.bayonet");
     assert.deepEqual(secondBayonet.argv.args, ["test:b"]);
     assert.deepEqual(secondBayonet.reply, firstBayonet.reply);
-    assertTextOnly(
-      secondBayonet.reply as never,
+    assertCallerMention(firstBayonet.reply, "a", "b");
+    assertCallerMention(secondBayonet.reply, "a", "b");
+    const bayonetText = normalizeReply(secondBayonet.reply as never)
+      .filter((element) => element.type === "text")
+      .map((element) => String(element.attrs.content ?? ""))
+      .join("");
+    assert.equal(
+      bayonetText,
       `拼刺刀胜者是${authoritative.winnerUserId === "a" ? "你" : "对方"}。`
     );
-    assert.doesNotMatch(getReplyText(secondBayonet.reply as never), /\n/);
+    assert.doesNotMatch(bayonetText, /\n/);
 
     assert.equal(memberListCalls.length, 0, "拼刺刀不得调用成员 API");
 
@@ -184,11 +209,12 @@ test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务�
     assert.doesNotMatch(JSON.stringify(ranking.reply), /<at/i);
     assert.deepEqual(memberListCalls, ["guild-1"]);
 
-    await executeText(
+    const guildTwoJrcd = await executeText(
       ctx,
       groupSession("guild-two-user", "guild-2"),
       "今日正文"
     );
+    assertCallerMention(guildTwoJrcd.reply, "guild-two-user");
     assert.deepEqual(memberListCalls, ["guild-1"], "jrcd 不得调用成员 API");
     const guildOneParticipants = await repository.getGroupDailyParticipants(
       "test",
@@ -214,7 +240,12 @@ test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务�
       0
     );
 
-    await executeText(ctx, directSession("platform-user", "other"), "jrcd");
+    const otherPlatformJrcd = await executeText(
+      ctx,
+      directSession("platform-user", "other"),
+      "jrcd"
+    );
+    assertCallerMention(otherPlatformJrcd.reply, "platform-user");
     const testPlatformResults = await repository.getDailyResults(
       "test",
       dayKey
@@ -237,7 +268,12 @@ test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务�
     const matchupBefore = await countRows(ctx, MATCHUP_TABLE);
     const dailyBefore = (await repository.getDailyResults("test", dayKey))
       .length;
-    await executeText(ctx, directSession("direct-a"), "jrcd");
+    const directJrcd = await executeText(
+      ctx,
+      directSession("direct-a"),
+      "jrcd"
+    );
+    assertCallerMention(directJrcd.reply, "direct-a");
     const directCompared = await executeText(
       ctx,
       directSession("direct-a"),
@@ -245,6 +281,7 @@ test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务�
     );
     assert.equal(directCompared.argv.command?.name, "bbcd");
     assert.deepEqual(directCompared.argv.args, ["test:direct-b"]);
+    assertCallerMention(directCompared.reply, "direct-a", "direct-b");
     assert.equal(
       (await repository.getDailyResults("test", dayKey)).length,
       dailyBefore + 2
