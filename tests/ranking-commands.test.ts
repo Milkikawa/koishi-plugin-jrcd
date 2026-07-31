@@ -48,7 +48,10 @@ class FakeContext {
   }> = [];
 
   command(declaration: string): any {
-    const captured = { declaration, aliases: [] as string[] };
+    const captured: (typeof this.commands)[number] = {
+      declaration,
+      aliases: [],
+    };
     this.commands.push(captured);
     return {
       alias: (...aliases: string[]) => {
@@ -302,11 +305,28 @@ class TransactionalFake implements PersistentCommandRepository {
   }
 }
 
-function setup<T extends PersistentCommandRepository = FakeRepository>(
-  repository: T = new FakeRepository() as T,
-  currentConfig = config,
+type SetupResult<T extends PersistentCommandRepository> = {
+  context: FakeContext;
+  repository: T;
+  jrcd: Action;
+  bbcd: Action;
+  bayonet: Action;
+  longest: Action;
+  shortest: Action;
+  fencer: Action;
+};
+
+function setup(): SetupResult<FakeRepository>;
+function setup<T extends PersistentCommandRepository>(
+  repository: T,
+  currentConfig?: Config,
+  dependencies?: PersistentCommandDependencies
+): SetupResult<T>;
+function setup(
+  repository: PersistentCommandRepository = new FakeRepository(),
+  currentConfig: Config = config,
   dependencies: PersistentCommandDependencies = {}
-) {
+): SetupResult<PersistentCommandRepository> {
   const context = new FakeContext();
   registerPersistentCommands(
     context as never,

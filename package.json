@@ -15,7 +15,8 @@
   "scripts": {
     "build": "yakumo build",
     "clean": "yakumo clean",
-    "test": "node --import tsx --test tests/*.test.ts"
+    "test": "node --import tsx --test tests/*.test.ts",
+    "typecheck:test": "tsc -p tests/tsconfig.json --pretty false"
   },
   "repository": {
     "type": "git",

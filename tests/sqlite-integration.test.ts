@@ -3,7 +3,7 @@ import test from "node:test";
 import { Context, type Fragment } from "koishi";
 import SQLite from "@koishijs/plugin-database-sqlite";
 
-import { Config, type Config as JrcdConfig } from "../src/config";
+import { Config } from "../src/config";
 import { createDailyResult, getShanghaiDayKey } from "../src/daily";
 import * as jrcdPlugin from "../src/index";
 import {
@@ -25,7 +25,7 @@ async function withSqliteModels(
   run: (ctx: Context, repository: JrcdRepository) => Promise<void>
 ): Promise<void> {
   const ctx = new Context();
-  ctx.plugin(SQLite, { path: ":memory:" });
+  ctx.plugin<SQLite.Config>(SQLite, { path: ":memory:" });
   registerRankingModels(ctx);
 
   try {
@@ -559,11 +559,12 @@ test("真实 Koishi 插件生命周期注册并执行六命令，挂载真实清
     scheduledIntervals.push({ callback, delay });
     return () => undefined;
   }) as typeof ctx.setInterval;
-  ctx.plugin(SQLite, { path: ":memory:" });
+  ctx.plugin<SQLite.Config>(SQLite, { path: ":memory:" });
   const config = Config({
+    ...Config(),
     enableRanking: true,
     seed: "sqlite-lifecycle-seed",
-  }) as JrcdConfig;
+  });
   ctx.plugin(jrcdPlugin, config);
 
   try {

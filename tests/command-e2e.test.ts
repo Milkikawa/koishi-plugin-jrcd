@@ -3,7 +3,7 @@ import test from "node:test";
 import { Argv, Context, Universal } from "koishi";
 import SQLite from "@koishijs/plugin-database-sqlite";
 
-import { Config, type Config as JrcdConfig } from "../src/config";
+import { Config } from "../src/config";
 import { createDailyResult, getShanghaiDayKey } from "../src/daily";
 import {
   MATCHUP_TABLE,
@@ -96,10 +96,11 @@ async function countRows(
 
 test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务链", async () => {
   const ctx = new Context();
-  ctx.plugin(SQLite, { path: ":memory:" });
+  ctx.plugin<SQLite.Config>(SQLite, { path: ":memory:" });
   registerRankingModels(ctx);
 
   const config = Config({
+    ...Config(),
     enableRanking: true,
     seed: findEqualSeed(),
     jrcdAliases: ["今日正文"],
@@ -109,7 +110,7 @@ test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务�
     shortestAliases: ["今日短榜"],
     fencerAliases: ["今日剑榜"],
     fencerRankingTitle: "自定义击剑标题",
-  }) as JrcdConfig;
+  });
   const memberListCalls: string[] = [];
   const bot = {
     async getGuildMemberList(guildId: string) {

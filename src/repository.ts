@@ -243,7 +243,11 @@ export class JrcdRepository {
   ): Promise<JrcdGroupDailyMatchup | undefined> {
     await database.set(
       MATCHUP_TABLE,
-      { ...key, winnerUserId: null, resolutionType: null },
+      {
+        ...key,
+        winnerUserId: { $exists: false },
+        resolutionType: { $exists: false },
+      },
       { winnerUserId, resolutionType: "bayonet", resolvedAt }
     );
     return this.getOneFromDatabase(database, MATCHUP_TABLE, key);

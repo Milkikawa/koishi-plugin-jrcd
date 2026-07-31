@@ -18,10 +18,25 @@ const primaryKeys = {
 function matches(record: any, query: any): boolean {
   return Object.entries(query).every(([field, expected]) => {
     if (expected && typeof expected === "object" && "$lt" in expected) {
-      return record[field] < expected.$lt;
+      const actual = record[field];
+      const upperBound = expected.$lt;
+      if (typeof actual === "string" && typeof upperBound === "string") {
+        return actual < upperBound;
+      }
+      if (typeof actual === "number" && typeof upperBound === "number") {
+        return actual < upperBound;
+      }
+      if (typeof actual === "bigint" && typeof upperBound === "bigint") {
+        return actual < upperBound;
+      }
+      return false;
     }
     if (expected && typeof expected === "object" && "$in" in expected) {
-      return expected.$in.includes(record[field]);
+      const candidates = expected.$in;
+      return Array.isArray(candidates) && candidates.includes(record[field]);
+    }
+    if (expected && typeof expected === "object" && "$exists" in expected) {
+      return expected.$exists !== (record[field] == null);
     }
     return record[field] === expected;
   });
@@ -397,10 +412,10 @@ test("resolveBayonetMatchup 跨 repository 并发决胜仅首次候选生效", a
   assert.equal(resolvedA.resolvedAt, resolvedAtA);
   const sets = database.calls.filter((call) => call.action === "set");
   assert.equal(sets.length, 2);
-  assert.equal(sets[0].query.winnerUserId, null);
-  assert.equal(sets[0].query.resolutionType, null);
-  assert.equal(sets[1].query.winnerUserId, null);
-  assert.equal(sets[1].query.resolutionType, null);
+  assert.deepEqual(sets[0].query.winnerUserId, { $exists: false });
+  assert.deepEqual(sets[0].query.resolutionType, { $exists: false });
+  assert.deepEqual(sets[1].query.winnerUserId, { $exists: false });
+  assert.deepEqual(sets[1].query.resolutionType, { $exists: false });
   assert.equal(database.rows.get(MATCHUP_TABLE)?.length, 1);
   assert.equal(database.calls.at(-1)?.action, "get");
 

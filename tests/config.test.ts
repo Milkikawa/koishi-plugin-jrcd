@@ -78,9 +78,11 @@ const requiredConfigKeys = requiredSections.flatMap(({ keys }) => [...keys]);
 
 function getSection(title: string) {
   assert.ok(Config.list);
-  return Config.list.find((section) =>
-    section.meta.description?.startsWith(title)
-  );
+  return Config.list.find((section) => {
+    const description = section.meta.description;
+    assert.ok(typeof description === "string", `${title} 分组描述必须是字符串`);
+    return description.startsWith(title);
+  });
 }
 
 test("Config Schema 保留分组、默认折叠并标记实验性排行榜", () => {
@@ -102,8 +104,14 @@ test("Config Schema 保留分组、默认折叠并标记实验性排行榜", () 
       (badge) => badge.text === "experimental" && badge.type === "warning"
     )
   );
-  assert.match(ranking?.meta.description ?? "", /真实 OneBot 小群试运行/);
-  assert.match(ranking?.meta.description ?? "", /启用前备份数据库/);
+  assert.ok(ranking);
+  const rankingDescription = ranking.meta.description;
+  assert.ok(
+    typeof rankingDescription === "string",
+    "排行榜与持久化分组描述必须是字符串"
+  );
+  assert.match(rankingDescription, /真实 OneBot 小群试运行/);
+  assert.match(rankingDescription, /启用前备份数据库/);
 });
 
 test("Config 默认值完整且保持扁平数据契约", () => {
