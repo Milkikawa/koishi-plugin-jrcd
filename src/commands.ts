@@ -1,4 +1,5 @@
-import { Context, Fragment, h } from "koishi";
+import { Context, type Fragment } from "koishi";
+import { registerCommandAliases } from "./command-aliases";
 import type { Config } from "./config";
 import {
   compareDailyResults,
@@ -6,62 +7,34 @@ import {
   type ComparisonResult,
 } from "./comparison";
 import { createDailyResult, formatDailyResult } from "./daily";
+import { createUserIdentity, parseUserArgument } from "./identity";
+import { mentionTextFragment } from "./messages";
 
-export interface UserIdentity {
-  platform: string;
-  userId: string;
-  userKey: string;
-}
+export { parseUserArgument } from "./identity";
+export type { UserIdentity } from "./identity";
 
-function createUserIdentity(platform: string, userId: string): UserIdentity {
-  return {
-    platform,
-    userId,
-    userKey: `${platform}:${userId}`,
-  };
-}
-
-export function parseUserArgument(target: unknown): UserIdentity | undefined {
-  if (typeof target !== "string") return;
-
-  const separatorIndex = target.indexOf(":");
-  if (separatorIndex <= 0 || separatorIndex === target.length - 1) return;
-
-  const platform = target.slice(0, separatorIndex);
-  const userId = target.slice(separatorIndex + 1);
-  return createUserIdentity(platform, userId);
-}
-
-function formatComparisonReply(
-  current: UserIdentity,
-  target: UserIdentity,
+export function formatComparisonReply(
   comparison: ComparisonResult,
-  config: Config
+  config: Config,
+  callerUserId: string,
+  options: { canUseBayonet?: boolean } = {}
 ): Fragment {
-  const message = selectComparisonMessage(comparison, config);
+  const message = selectComparisonMessage(comparison, config, options);
 
   if (comparison.relation === "equal") {
-    return [
-      h.at(current.userId),
-      "你的长度和",
-      h.at(target.userId),
-      `一样长。${message}`,
-    ];
+    return mentionTextFragment(callerUserId, `你和对方一样长。${message}`);
   }
 
   const relationText = comparison.relation === "longer" ? "长" : "短";
-  return [
-    h.at(current.userId),
-    "你的牛~牛长度比",
-    h.at(target.userId),
-    `${relationText}${comparison.difference}cm。${message}`,
-  ];
+  return mentionTextFragment(
+    callerUserId,
+    `你的牛~牛长度比对方${relationText}${comparison.difference}cm。${message}`
+  );
 }
 
-export function registerCommands(ctx: Context, config: Config): void {
-  ctx
+export function registerInstantCommands(ctx: Context, config: Config): void {
+  const jrcdCommand = ctx
     .command("jrcd", "查看今天的牛牛长度")
-    .alias("今日长度")
     .action(({ session }) => {
       if (!session) return "无法获取当前会话信息。";
       if (!session.platform) return "无法获取当前平台信息。";
@@ -69,12 +42,14 @@ export function registerCommands(ctx: Context, config: Config): void {
 
       const current = createUserIdentity(session.platform, session.userId);
       const result = createDailyResult(config.seed, current.userKey);
-      return [h.at(current.userId), formatDailyResult(result, config)];
+      return mentionTextFragment(
+        session.userId,
+        formatDailyResult(result, config)
+      );
     });
 
-  ctx
+  const bbcdCommand = ctx
     .command("bbcd <target:user>", "比较今天的牛牛长度")
-    .alias("比比长度")
     .action(({ session }, target) => {
       if (!session) return "无法获取当前会话信息。";
       if (!session.platform) return "无法获取当前平台信息。";
@@ -86,6 +61,7 @@ export function registerCommands(ctx: Context, config: Config): void {
       if (parsedTarget.platform !== session.platform) {
         return "暂不支持跨平台比较。";
       }
+      if (parsedTarget.userId === session.userId) return "不能和自己比较。";
 
       const current = createUserIdentity(session.platform, session.userId);
       const now = new Date();
@@ -100,6 +76,10 @@ export function registerCommands(ctx: Context, config: Config): void {
         now
       );
       const comparison = compareDailyResults(currentResult, targetResult);
-      return formatComparisonReply(current, parsedTarget, comparison, config);
+      return formatComparisonReply(comparison, config, session.userId);
     });
+
+  registerCommandAliases({ jrcd: jrcdCommand, bbcd: bbcdCommand }, config);
 }
+
+export const registerCommands = registerInstantCommands;

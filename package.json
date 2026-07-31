@@ -1,6 +1,6 @@
 {
   "name": "@cozmello/koishi-plugin-jrcd",
-  "description": "查看今日长度，然后跟群友比比谁的更长，争当今日牛子豪",
+  "description": "查看今日长度，然后跟群友比比谁的更长，争当今日牛至豪",
   "version": "0.2.1",
   "packageManager": "yarn@4.5.3",
   "main": "lib/index.js",
@@ -15,7 +15,8 @@
   "scripts": {
     "build": "yakumo build",
     "clean": "yakumo clean",
-    "test": "node --import tsx --test tests/*.test.ts"
+    "test": "node --import tsx --test tests/*.test.ts",
+    "typecheck:test": "tsc -p tests/tsconfig.json --pretty false"
   },
   "repository": {
     "type": "git",
@@ -40,11 +41,12 @@
   ],
   "koishi": {
     "description": {
-      "zh": "查看今日长度，然后跟群友比比谁的更长，争当今日牛子豪"
+      "zh": "查看今日长度，然后跟群友比比谁的更长，争当今日牛至豪"
     },
     "category": "meme"
   },
   "devDependencies": {
+    "@koishijs/plugin-database-sqlite": "^4.7.0",
     "@types/node": "^22.7.5",
     "esbuild": "^0.23.1",
     "koishi": "^4.18.7",

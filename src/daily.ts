@@ -52,6 +52,52 @@ export function getShanghaiDayKey(date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
+export function offsetShanghaiDayKey(
+  dayKey: string,
+  offsetDays: number
+): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
+  if (!match) {
+    throw new RangeError("dayKey 必须是有效的 YYYY-MM-DD 日期");
+  }
+  if (!Number.isSafeInteger(offsetDays)) {
+    throw new RangeError("offsetDays 必须是安全整数");
+  }
+
+  const [, yearText, monthText, dayText] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    throw new RangeError("dayKey 必须是有效的 YYYY-MM-DD 日期");
+  }
+
+  date.setUTCDate(date.getUTCDate() + offsetDays);
+  if (!Number.isFinite(date.getTime())) {
+    throw new RangeError("偏移后的 dayKey 超出有效日期范围");
+  }
+  return [
+    String(date.getUTCFullYear()).padStart(4, "0"),
+    String(date.getUTCMonth() + 1).padStart(2, "0"),
+    String(date.getUTCDate()).padStart(2, "0"),
+  ].join("-");
+}
+
+export function getRetentionCutoffDayKey(
+  date = new Date(),
+  retentionDays = 3
+): string {
+  if (!Number.isSafeInteger(retentionDays) || retentionDays <= 0) {
+    throw new RangeError("retentionDays 必须是正安全整数");
+  }
+  return offsetShanghaiDayKey(getShanghaiDayKey(date), 1 - retentionDays);
+}
+
 function createSeedMaterial(
   seed: string,
   userKey: string,

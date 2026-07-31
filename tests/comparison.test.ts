@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Config as ConfigSchema, type Config } from "../src/config";
 
-import type { Config } from "../src/config";
 import {
   compareDailyResults,
   selectComparisonMessage,
   type ComparisonResult,
 } from "../src/comparison";
 import type { DailyResult } from "../src/daily";
-
 const config: Config = {
+  ...ConfigSchema(),
   seed: "test-seed",
+  instantEqualMessage: "instant-equal-custom",
+  persistentEqualMessage: "persistent-equal-custom",
   longerLargeGapMessage: "longer-large",
   longerMediumGapMessage: "longer-medium",
   longerSmallGapMessage: "longer-small",
@@ -97,12 +99,18 @@ test("六个 Config 文案字段按长短和差距语义映射", () => {
   );
 });
 
-test("相等时使用固定文案而不读取六个差距字段", () => {
+test("相等文案只按 canUseBayonet 选择配置值，不解析文案", () => {
+  const comparison = {
+    relation: "equal",
+    difference: 0,
+    tier: "equal",
+  } as const;
   assert.equal(
-    selectComparisonMessage(
-      { relation: "equal", difference: 0, tier: "equal" },
-      config
-    ),
-    "试试刺刀看看谁能赢吧！"
+    selectComparisonMessage(comparison, config),
+    "instant-equal-custom"
+  );
+  assert.equal(
+    selectComparisonMessage(comparison, config, { canUseBayonet: true }),
+    "persistent-equal-custom"
   );
 });
