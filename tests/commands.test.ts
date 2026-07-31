@@ -440,8 +440,14 @@ test("apply 排行榜模式 inject database、注册三表和持久化命令", (
       { declaration: "jrcd", aliases: ["今日长度"] },
       { declaration: "bbcd <target:user>", aliases: ["比比长度"] },
       { declaration: "jrcd.bayonet <target:user>", aliases: ["拼刺刀"] },
-      { declaration: "jrcd.rank.longest [count:number]", aliases: ["最长榜"] },
-      { declaration: "jrcd.rank.shortest [count:number]", aliases: ["最短榜"] },
+      {
+        declaration: "jrcd.rank.longest [count:number]",
+        aliases: ["今日长度榜"],
+      },
+      {
+        declaration: "jrcd.rank.shortest [count:number]",
+        aliases: ["今日杂鱼榜"],
+      },
       { declaration: "jrcd.rank.fencer [count:number]", aliases: ["击剑王榜"] },
     ]
   );

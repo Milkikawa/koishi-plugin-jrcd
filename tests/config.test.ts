@@ -34,13 +34,13 @@ const businessMessageKeys = [
 const requiredSections = [
   { title: "每日结果", keys: ["seed"] },
   {
-    title: "排行榜与持久化",
+    title: "排行榜与数据保存",
     keys: ["enableRanking", "rankingDefaultLimit", "retentionDays"],
   },
   { title: "命令别名", keys: aliasKeys },
-  { title: "业务文案", keys: businessMessageKeys },
+  { title: "排行榜与结果回复", keys: businessMessageKeys },
   {
-    title: "比较文案",
+    title: "比较结果回复",
     keys: [
       "longerLargeGapMessage",
       "longerMediumGapMessage",
@@ -51,7 +51,7 @@ const requiredSections = [
     ],
   },
   {
-    title: "男性主体文案",
+    title: "男性每日结果",
     keys: [
       "maleLengthVeryLarge",
       "maleLengthLarge",
@@ -62,7 +62,7 @@ const requiredSections = [
     ],
   },
   {
-    title: "女性主体文案",
+    title: "女性每日结果",
     keys: [
       "femaleLengthVeryLarge",
       "femaleLengthLarge",
@@ -98,14 +98,14 @@ test("Config Schema 保留正式发布分组、默认折叠和配置键归属", 
     }
   }
 
-  const ranking = getSection("排行榜与持久化");
+  const ranking = getSection("排行榜与数据保存");
   assert.ok(ranking);
   assert.ok(
     !ranking.meta.badges?.some((badge) => badge.text === "experimental"),
-    "排行榜与持久化分组不应显示 experimental badge"
+    "排行榜与数据保存分组不应显示 experimental badge"
   );
   const rankingDescription = ranking.meta.description;
-  assert.equal(rankingDescription, "排行榜与持久化");
+  assert.equal(rankingDescription, "排行榜与数据保存");
   assert.doesNotMatch(
     rankingDescription,
     /experimental|实验性|灰测|真实 OneBot 小群试运行|启用前备份数据库/
@@ -128,8 +128,8 @@ test("Config 默认值完整且保持扁平数据契约", () => {
       ["今日长度"],
       ["比比长度"],
       ["拼刺刀"],
-      ["最长榜"],
-      ["最短榜"],
+      ["今日长度榜"],
+      ["今日杂鱼榜"],
       ["击剑王榜"],
     ]
   );
@@ -141,9 +141,69 @@ test("Config 默认值完整且保持扁平数据契约", () => {
   assert.equal(config.lengthRankingNotParticipatedMessage, "你今天尚未参与。");
   assert.equal(config.fencerRankingZeroWinsMessage, "你今天尚未击败其他用户。");
   assert.equal(config.instantEqualMessage, "今天平分秋色！");
-  assert.equal(config.persistentEqualMessage, "使用“拼刺刀”命令即可决出胜负！");
-  assert.equal(config.bayonetLengthWinnerMessage, "今日比较胜者是${winner}。");
-  assert.equal(config.bayonetWinnerMessage, "拼刺刀胜者是${winner}。");
+  assert.equal(
+    config.persistentEqualMessage,
+    "等长？发送“拼刺刀”来一决雌雄吧~"
+  );
+  assert.equal(
+    config.bayonetLengthWinnerMessage,
+    "宣读🤺结果：是${winner}赢了~"
+  );
+  assert.equal(config.bayonetWinnerMessage, "宣读🤺结果：是${winner}赢了~");
+  assert.deepEqual(
+    [
+      config.longerLargeGapMessage,
+      config.longerMediumGapMessage,
+      config.longerSmallGapMessage,
+      config.shorterLargeGapMessage,
+      config.shorterMediumGapMessage,
+      config.shorterSmallGapMessage,
+    ],
+    [
+      "好猛,试试强制让他受孕吧！！！(((o(*°▽°*)o)))",
+      "不错的成绩,努力一下或许可以让他受孕哦..(〃w〃)",
+      "还行,可以尝试一下(๑‾ ꇴ ‾๑)",
+      "快逃!!!!!!!!(o(*°▽°*)o)",
+      "胆大就上!胆小火速撤离!!!罒ω罒",
+      "差的不多,富贵险中求一下(*°ｰ°)v?",
+    ]
+  );
+  assert.deepEqual(
+    [
+      config.maleLengthVeryLarge,
+      config.maleLengthLarge,
+      config.maleLengthMedium,
+      config.maleLengthSmall,
+      config.maleLengthVerySmall,
+      config.maleLengthZero,
+    ],
+    [
+      "♂今天的牛~牛长度是${length}cm，我靠，让哥哥爽一爽吧！\n(((o(*°▽°*)o)))...",
+      "♂今天的牛~牛长度是${length}cm，哦豁？听说你很勇哦？\n(✧◡✧)",
+      "♂今天的牛~牛长度是${length}cm，小老弟不错啊，和哥哥一起玩会儿吗\n(〃∇〃)",
+      "♂今天的牛~牛长度是${length}cm，还行，也不是不能接受\n(๑´ㅂ´๑)",
+      "♂今天的牛~牛长度是${length}cm，啥啊？怎么这么小啊？\n(*°ｰ°)v",
+      "♂今天的牛~牛长度是....今天你是女的啊？，算了算了\n︿(￣︶￣)︿",
+    ]
+  );
+  assert.deepEqual(
+    [
+      config.femaleLengthVeryLarge,
+      config.femaleLengthLarge,
+      config.femaleLengthMedium,
+      config.femaleLengthSmall,
+      config.femaleLengthVerySmall,
+      config.femaleLengthZero,
+    ],
+    [
+      "♀今天的牛~牛长度是${length}cm，嘶哈嘶哈\n(((o(*°▽°*)o)))...",
+      "♀今天的牛~牛长度是${length}cm，单是看到哥哥的长度就....\n(〃w〃)",
+      "♀今天的牛~牛长度是${length}cm，也许我们今晚能做很多很多事情呢\n(〃∇〃)",
+      "♀今天的牛~牛长度是${length}cm，可以让我一口吃掉吗\n罒ω罒",
+      "♀今天的牛~牛长度是${length}cm，什么嘛，原来是可爱的小豆丁呀\n(*°ｰ°)v",
+      "♀今天的牛~牛长度是....今天你是女孩子，小姐姐的派派可以让我摸摸吗\n(๑‾ ꇴ ‾๑)",
+    ]
+  );
   assert.equal(sectionKeys.length, new Set(sectionKeys).size);
   for (const key of requiredConfigKeys) {
     assert.ok(sectionKeys.includes(key), `Schema 缺少配置键 ${key}`);

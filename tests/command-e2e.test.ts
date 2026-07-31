@@ -194,7 +194,7 @@ test("真实 Commander 文本解析、别名、参数与 SQLite 持久化业务�
       .join("");
     assert.equal(
       bayonetText,
-      `拼刺刀胜者是${authoritative.winnerUserId === "a" ? "你" : "对方"}。`
+      `宣读🤺结果：是${authoritative.winnerUserId === "a" ? "你" : "对方"}赢了~`
     );
     assert.doesNotMatch(bayonetText, /\n/);
 

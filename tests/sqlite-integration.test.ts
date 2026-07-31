@@ -739,7 +739,7 @@ test("真实 Koishi 插件生命周期注册并执行六命令，挂载真实清
     const bayonetText = assertCallerMention(bayonetReply, "alice", ["bob"]);
     assert.equal(
       bayonetText,
-      `拼刺刀胜者是${matchup.winnerUserId === "alice" ? "你" : "对方"}。`
+      `宣读🤺结果：是${matchup.winnerUserId === "alice" ? "你" : "对方"}赢了~`
     );
 
     const longestReply = await action("jrcd.rank.longest")(

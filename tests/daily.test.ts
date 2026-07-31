@@ -98,30 +98,60 @@ test("formatDailyResult 空字符串字段回退到默认文案", () => {
   assert.ok(female0.startsWith("♀"), "空字符串应回退到默认女性文案");
 });
 
-test("formatDailyResult 覆盖全部 6 个长度档位 × male/female", () => {
-  // 各档位边界值: >25, >20, >15, >5, >1, ≤1
-  const lengthTiers = [
-    { length: 26, tier: "VeryLarge" },
-    { length: 21, tier: "Large" },
-    { length: 16, tier: "Medium" },
-    { length: 6, tier: "Small" },
-    { length: 2, tier: "VerySmall" },
-    { length: 0, tier: "Zero" },
+test("formatDailyResult 覆盖全部 6 个长度档位 × male/female 的原版回退文案", () => {
+  const cases = [
+    {
+      length: 26,
+      male: "♂今天的牛~牛长度是26cm，我靠，让哥哥爽一爽吧！\n(((o(*°▽°*)o)))...",
+      female: "♀今天的牛~牛长度是26cm，嘶哈嘶哈\n(((o(*°▽°*)o)))...",
+    },
+    {
+      length: 21,
+      male: "♂今天的牛~牛长度是21cm，哦豁？听说你很勇哦？\n(✧◡✧)",
+      female: "♀今天的牛~牛长度是21cm，单是看到哥哥的长度就....\n(〃w〃)",
+    },
+    {
+      length: 16,
+      male: "♂今天的牛~牛长度是16cm，小老弟不错啊，和哥哥一起玩会儿吗\n(〃∇〃)",
+      female: "♀今天的牛~牛长度是16cm，也许我们今晚能做很多很多事情呢\n(〃∇〃)",
+    },
+    {
+      length: 6,
+      male: "♂今天的牛~牛长度是6cm，还行，也不是不能接受\n(๑´ㅂ´๑)",
+      female: "♀今天的牛~牛长度是6cm，可以让我一口吃掉吗\n罒ω罒",
+    },
+    {
+      length: 2,
+      male: "♂今天的牛~牛长度是2cm，啥啊？怎么这么小啊？\n(*°ｰ°)v",
+      female: "♀今天的牛~牛长度是2cm，什么嘛，原来是可爱的小豆丁呀\n(*°ｰ°)v",
+    },
+    {
+      length: 0,
+      male: "♂今天的牛~牛长度是....今天你是女的啊？，算了算了\n︿(￣︶￣)︿",
+      female:
+        "♀今天的牛~牛长度是....今天你是女孩子，小姐姐的派派可以让我摸摸吗\n(๑‾ ꇴ ‾๑)",
+    },
   ];
 
-  for (const style of ["male", "female"] as const) {
-    for (const { length, tier } of lengthTiers) {
-      const result = formatDailyResult({
+  for (const { length, male, female } of cases) {
+    assert.equal(
+      formatDailyResult({
         dayKey: "2026-07-22",
         userKey: "mock:u",
         length,
-        style,
-      });
-      assert.ok(
-        typeof result === "string" && result.length > 0,
-        `${style}/${tier}(length=${length}) 应返回非空字符串`
-      );
-    }
+        style: "male",
+      }),
+      male
+    );
+    assert.equal(
+      formatDailyResult({
+        dayKey: "2026-07-22",
+        userKey: "mock:u",
+        length,
+        style: "female",
+      }),
+      female
+    );
   }
 });
 
