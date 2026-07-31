@@ -82,6 +82,9 @@ jobs:
       - name: Run tests
         run: yarn test
 
+      - name: Check test types
+        run: yarn typecheck:test
+
       - name: Build package
         run: yarn build
 
